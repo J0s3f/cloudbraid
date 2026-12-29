@@ -68,6 +68,9 @@ type Item struct {
 	Users        []User      `json:"users"`
 	Tags         []any       `json:"tags"`
 	Permissions  Permissions `json:"permissions"`
+
+	// ClientLastModified is the original modification time in Unix milliseconds
+	ClientLastModified *int64 `json:"client_last_modified"`
 }
 
 // Listing response
@@ -164,6 +167,23 @@ type SimpleUploadPresignResponse struct {
 	Status string `json:"status"`
 }
 
+// SetMetadataRequest is the input to POST /file-entries/{id}/metadata
+type SetMetadataRequest struct {
+	LastModified int64 `json:"lastModified"`
+}
+
+// VerifyIntegrityRequest is the input to POST /file-entries/{id}/verify-integrity
+type VerifyIntegrityRequest struct {
+	SHA256 string `json:"sha256"`
+}
+
+// VerifyIntegrityResponse is returned by POST /file-entries/{id}/verify-integrity
+type VerifyIntegrityResponse struct {
+	Status     string `json:"status"`
+	Verified   bool   `json:"verified"`
+	ServerHash string `json:"serverHash"`
+}
+
 // MoveRequest is the input to /file-entries/move
 type MoveRequest struct {
 	EntryIDs      []string `json:"entryIds"`
@@ -248,6 +268,7 @@ type S3EntriesRequest struct {
 	ParentID        json.Number `json:"parentId"`
 	RelativePath    string      `json:"relativePath,omitempty"`
 	WorkspaceID     json.Number `json:"workspaceId"`
+	LastModified    int64       `json:"lastModified,omitempty"`
 }
 
 // S3EntriesResponse is the result of POST /s3/entries
