@@ -95,6 +95,7 @@ See the following for detailed instructions for
 - [SmugMug](/smugmug/)
 - [Storj](/storj/)
 - [SugarSync](/sugarsync/)
+- [Tarkle](/tarkle/)
 - [Union](/union/)
 - [Uloz.to](/ulozto/)
 - [WebDAV](/webdav/)
