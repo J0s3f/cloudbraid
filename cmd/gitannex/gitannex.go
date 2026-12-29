@@ -24,11 +24,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/rclone/rclone/cmd"
@@ -491,9 +489,7 @@ var command = &cobra.Command{
 
 // runCommand is the only boundary allowed to terminate an unreclaimed session.
 func runCommand(s *session, run func() error) {
-	sigpipe := make(chan os.Signal, 1)
-	signal.Notify(sigpipe, syscall.SIGPIPE)
-	defer signal.Stop(sigpipe)
+	defer catchSIGPIPE()()
 	s.reportErrors = true
 	supervised := make(chan struct{})
 	runReturned := make(chan struct{})
