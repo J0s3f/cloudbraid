@@ -272,7 +272,20 @@ func (fh *RWFileHandle) _readAt(b []byte, off int64, release bool) (n int, err e
 	}
 	size := fh._size()
 	if size >= 0 && off >= size {
-		return n, io.EOF
+		// The cached size may be stale until the item is opened,
+		// so open it if the remote object is bigger.
+		if fh.opened {
+			return n, io.EOF
+		}
+		if o := fh.file.getObject(); o == nil || off >= o.Size() {
+			return n, io.EOF
+		}
+		if err = fh.openPending(); err != nil {
+			return n, err
+		}
+		if size = fh._size(); size >= 0 && off >= size {
+			return n, io.EOF
+		}
 	}
 	if err = fh.openPending(); err != nil {
 		return n, err
