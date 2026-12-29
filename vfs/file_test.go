@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -164,6 +165,42 @@ func TestFileHash(t *testing.T) {
 	t.Run("CacheModeFull", func(t *testing.T) {
 		testFileHash(t, vfscommon.CacheModeFull)
 	})
+}
+
+func TestFileModTimeConcurrentRename(t *testing.T) {
+	r, vfs, file, item := fileCreate(t, vfscommon.CacheModeWrites)
+	if !operations.CanServerSideMove(r.Fremote) {
+		t.Skip("skip as can't rename files")
+	}
+
+	started, stop, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		close(started)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = file.ModTime()
+				runtime.Gosched()
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+	<-started
+
+	from, to := item.Path, "renamed"
+	for range 200 {
+		require.NoError(t, vfs.Rename(from, to))
+		from, to = to, from
+		runtime.Gosched()
+	}
+	item.Path = from
+	r.CheckRemoteItems(t, item)
 }
 
 func testFileSetModTime(t *testing.T, cacheMode vfscommon.CacheMode, open bool, write bool) {
