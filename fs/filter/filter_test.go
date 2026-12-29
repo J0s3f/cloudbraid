@@ -676,6 +676,39 @@ func TestNewFilterMakeListRDir(t *testing.T) {
 	}
 }
 
+func TestNewFilterMakeListRZeroCheckers(t *testing.T) {
+	ctx, ci := fs.AddConfig(context.Background())
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ci.Checkers = 0
+	f, err := NewFilter(nil)
+	require.NoError(t, err)
+	require.NoError(t, f.AddFile("file"))
+
+	var listed []string
+	listR := f.MakeListR(ctx, func(_ context.Context, remote string) (fs.Object, error) {
+		return mockobject.New(remote), nil
+	})
+	done := make(chan error, 1)
+	go func() {
+		done <- listR(ctx, "", func(entries fs.DirEntries) error {
+			for _, entry := range entries {
+				listed = append(listed, entry.Remote())
+			}
+			return nil
+		})
+	}()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+		assert.Equal(t, []string{"file"}, listed)
+	case <-time.After(time.Second):
+		cancel()
+		require.NoError(t, <-done)
+		t.Fatal("MakeListR did not finish with zero checkers")
+	}
+}
+
 func TestNewFilterMinSize(t *testing.T) {
 	f, err := NewFilter(nil)
 	require.NoError(t, err)

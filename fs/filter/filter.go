@@ -655,10 +655,14 @@ func (f *Filter) MakeListR(ctx context.Context, NewObject func(ctx context.Conte
 			}
 			prefix = dir + "/"
 		}
+		checkers := ci.Checkers
+		// At least one worker is needed to drain remotes.
+		if checkers < 1 {
+			checkers = 1
+		}
 		var (
-			checkers = ci.Checkers
-			remotes  = make(chan string, checkers)
-			g, gCtx  = errgroup.WithContext(ctx)
+			remotes = make(chan string, checkers)
+			g, gCtx = errgroup.WithContext(ctx)
 		)
 		for range checkers {
 			g.Go(func() (err error) {
