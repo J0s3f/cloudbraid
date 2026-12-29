@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -339,9 +340,13 @@ func dedupeFindDuplicateDirs(ctx context.Context, f fs.Fs) (duplicateDirs [][]*d
 
 			if fsDir, ok := entry.(fs.Directory); ok {
 				d := dirsByID.get(ID)
-				d.dir = fsDir
-				d.parent = parent
-				dirs[remote] = append(dirs[remote], d)
+				if d.dir == nil {
+					d.dir = fsDir
+					d.parent = parent
+				}
+				if !slices.Contains(dirs[remote], d) {
+					dirs[remote] = append(dirs[remote], d)
+				}
 			}
 
 			dirsByID.increment(parent)
