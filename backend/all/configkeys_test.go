@@ -187,9 +187,10 @@ func checkConfigKeys(t *testing.T, pkg *packages.Package, decl ast.Decl, options
 // "global block.option", whose names look like a secret but which
 // aren't one.
 var notSecretOptions = map[string]bool{
-	"ftp.passive_port": true, // range of ports
-	"sftp.pubkey":      true, // public key
-	"swift.auth":       true, // URL of the auth server
+	"ftp.passive_port":     true, // range of ports
+	"s3.md5_metadata_keys": true, // names of metadata keys
+	"sftp.pubkey":          true, // public key
+	"swift.auth":           true, // URL of the auth server
 }
 
 // notSecretSuffix matches option names which look like a secret but
