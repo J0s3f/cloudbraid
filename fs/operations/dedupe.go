@@ -190,7 +190,7 @@ func dedupeInteractive(ctx context.Context, f fs.Fs, ht hash.Type, remote string
 	if !byHash {
 		commands = append(commands, "rRename all to be different (by changing file.jpg to file-1.jpg)")
 	}
-	commands = append(commands, "qQuit")
+	commands = append(commands, "dDelete all files in this group", "qQuit")
 	switch config.Command(commands) {
 	case 's':
 	case 'k':
@@ -198,6 +198,13 @@ func dedupeInteractive(ctx context.Context, f fs.Fs, ht hash.Type, remote string
 		dedupeDeleteAllButOne(ctx, keep-1, remote, objs)
 	case 'r':
 		dedupeRename(ctx, f, remote, objs, files)
+	case 'd':
+		fmt.Printf("Delete all %d files in this group, keeping none?\n", len(objs))
+		if config.Confirm(false) {
+			for _, o := range objs {
+				_ = DeleteFile(ctx, o) // DeleteFile counts errors
+			}
+		}
 	case 'q':
 		return false
 	}
@@ -429,9 +436,7 @@ func sortSmallestFirst(objs []fs.Object) {
 	})
 }
 
-// Deduplicate interactively finds duplicate files and offers to
-// delete all but one or rename them to be different. Only useful with
-// Google Drive which can have duplicate file names.
+// Deduplicate finds duplicate files by name or hash and resolves them according to mode.
 func Deduplicate(ctx context.Context, f fs.Fs, mode DeduplicateMode, byHash bool) error {
 	ci := fs.GetConfig(ctx)
 	// find a hash to use
