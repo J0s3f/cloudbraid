@@ -24,13 +24,19 @@ import (
 
 // Root is the main rclone command
 var Root = &cobra.Command{
-	Use:   "rclone",
-	Short: "Show help for rclone commands, flags and backends.",
-	Long: `Rclone syncs files to and from cloud storage providers as well as
-mounting them, listing them in lots of different ways.
+	Use: "rclone",
+	// Shown as "braid" in help and usage texts. The internal name stays
+	// "rclone" so that configs, environment variables and tools keep working.
+	Annotations: map[string]string{cobra.CommandDisplayNameAnnotation: "braid"},
+	Short:       "Show help for rclone commands, flags and backends.",
+	Long: `Cloudbraid (braid) syncs files to and from cloud storage providers as well
+as mounting them, listing them in lots of different ways.
 
-See the home page (https://rclone.org/) for installation, usage,
-documentation, changelog and configuration walkthroughs.`,
+It is an unofficial build of rclone with many open pull requests merged in.
+It is less stable than rclone itself.
+
+See https://github.com/J0s3f/cloudbraid for documentation and downloads.
+Wherever the documentation says "rclone", run "braid".`,
 	PersistentPostRun: func(cmd *cobra.Command, args []string) {
 		fs.Debugf("rclone", "Version %q finishing with parameters %q", fs.Version, os.Args)
 		atexit.Run()

@@ -1,7 +1,5 @@
-//go:build !noselfupdate
-
 package cmd
 
-// This constant must be in the `cmd` package rather than `cmd/selfupdate`
-// to prevent build failure due to dependency loop.
-const selfupdateEnabled = true
+// Self-update is not part of braid: it would replace the binary with official
+// rclone.
+const selfupdateEnabled = false

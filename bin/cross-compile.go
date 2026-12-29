@@ -1,6 +1,6 @@
 //go:build ignore
 
-// Cross compile rclone - in go because I hate bash ;-)
+// Cross compile braid - in go because I hate bash ;-)
 
 package main
 
@@ -10,7 +10,6 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -18,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"text/template"
 	"time"
 )
 
@@ -76,7 +74,7 @@ var osarches = []string{
 	"plan9/amd64",
 	"solaris/amd64",
 	// "js/wasm", // Rclone is too big for js/wasm until https://github.com/golang/go/issues/64856 is fixed
-    "aix/ppc64",
+	"aix/ppc64",
 }
 
 // Special environment flags for a given arch
@@ -87,14 +85,6 @@ var archFlags = map[string][]string{
 	"arm":    {"GOARM=5"},
 	"arm-v6": {"GOARM=6"},
 	"arm-v7": {"GOARM=7"},
-}
-
-// Map Go architectures to NFPM architectures
-// Any missing are passed straight through
-var goarchToNfpm = map[string]string{
-	"arm":    "arm5",
-	"arm-v6": "arm6",
-	"arm-v7": "arm7",
 }
 
 // runEnv - run a shell command with env
@@ -135,70 +125,17 @@ func chdir(dir string) {
 	}
 }
 
-// substitute data from go template file in to file out
-func substitute(inFile, outFile string, data interface{}) {
-	t, err := template.ParseFiles(inFile)
-	if err != nil {
-		log.Fatalf("Failed to read template file %q: %v", inFile, err)
-	}
-	out, err := os.Create(outFile)
-	if err != nil {
-		log.Fatalf("Failed to create output file %q: %v", outFile, err)
-	}
-	defer func() {
-		err := out.Close()
-		if err != nil {
-			log.Fatalf("Failed to close output file %q: %v", outFile, err)
-		}
-	}()
-	err = t.Execute(out, data)
-	if err != nil {
-		log.Fatalf("Failed to substitute template file %q: %v", inFile, err)
-	}
-}
-
 // build the zip package return its name
 func buildZip(dir string) string {
 	// Now build the zip
-	run("cp", "-a", "../MANUAL.txt", filepath.Join(dir, "README.txt"))
-	run("cp", "-a", "../MANUAL.html", filepath.Join(dir, "README.html"))
-	run("cp", "-a", "../rclone.1", dir)
+	run("cp", "-a", "../README.md", filepath.Join(dir, "README.md"))
+	run("cp", "-a", "../COPYING", filepath.Join(dir, "COPYING"))
 	if *gitLog != "" {
 		run("cp", "-a", *gitLog, dir)
 	}
 	zip := dir + ".zip"
 	run("zip", "-r9", zip, dir)
 	return zip
-}
-
-// Build .deb and .rpm packages
-//
-// It returns a list of artifacts it has made
-func buildDebAndRpm(dir, version, goarch string) []string {
-	// Make internal version number acceptable to .deb and .rpm
-	pkgVersion := version[1:]
-	pkgVersion = strings.ReplaceAll(pkgVersion, "β", "-beta")
-	pkgVersion = strings.ReplaceAll(pkgVersion, "-", ".")
-	nfpmArch, ok := goarchToNfpm[goarch]
-	if !ok {
-		nfpmArch = goarch
-	}
-
-	// Make nfpm.yaml from the template
-	substitute("../bin/nfpm.yaml", path.Join(dir, "nfpm.yaml"), map[string]string{
-		"Version": pkgVersion,
-		"Arch":    nfpmArch,
-	})
-
-	// build them
-	var artifacts []string
-	for _, pkg := range []string{".deb", ".rpm"} {
-		artifact := dir + pkg
-		run("bash", "-c", "cd "+dir+" && nfpm -f nfpm.yaml pkg -t ../"+artifact)
-		artifacts = append(artifacts, artifact)
-	}
-
-	return artifacts
 }
 
 // Trip a version suffix off the arch if present
@@ -248,7 +185,7 @@ func generateResourceWindows(version, arch string) func() {
 func compileArch(version, goos, goarch, dir string) bool {
 	log.Printf("Compiling %s/%s into %s", goos, goarch, dir)
 	goarchBase := stripVersion(goarch)
-	output := filepath.Join(dir, "rclone")
+	output := filepath.Join(dir, "braid")
 	if goos == "windows" {
 		output += ".exe"
 		if cleanupFn := generateResourceWindows(version, goarchBase); cleanupFn != nil {
@@ -323,15 +260,9 @@ func compileArch(version, goos, goarch, dir string) bool {
 	}
 	if !*compileOnly {
 		if goos != "js" {
-			artifacts := []string{buildZip(dir)}
-			// build a .deb and .rpm if appropriate
-			if goos == "linux" {
-				artifacts = append(artifacts, buildDebAndRpm(dir, version, goarch)...)
-			}
+			artifact := buildZip(dir)
 			if *copyAs != "" {
-				for _, artifact := range artifacts {
-					run("ln", artifact, strings.Replace(artifact, "-"+version, "-"+*copyAs, 1))
-				}
+				run("ln", artifact, strings.Replace(artifact, "-"+version, "-"+*copyAs, 1))
 			}
 		}
 		// tidy up
@@ -386,9 +317,9 @@ func compile(version string) {
 		goos, goarch := parts[0], parts[1]
 		userGoos := goos
 		if goos == "darwin" {
-			userGoos = "osx"
+			userGoos = "macos"
 		}
-		dir := filepath.Join("rclone-" + version + "-" + userGoos + "-" + goarch)
+		dir := filepath.Join("braid-" + version + "-" + userGoos + "-" + goarch)
 		run <- func() {
 			if !compileArch(version, goos, goarch, dir) {
 				failuresMu.Lock()
@@ -420,7 +351,7 @@ func main() {
 		run("mkdir", "build")
 	}
 	chdir("build")
-	err := os.WriteFile("version.txt", []byte(fmt.Sprintf("rclone %s\n", version)), 0666)
+	err := os.WriteFile("version.txt", []byte(fmt.Sprintf("braid %s\n", version)), 0666)
 	if err != nil {
 		log.Fatalf("Couldn't write version.txt: %v", err)
 	}
