@@ -36,6 +36,7 @@ import (
 	_ "github.com/rclone/rclone/backend/all" // import all backends
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/accounting"
+	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/fs/filter"
 	"github.com/rclone/rclone/fs/fserrors"
 	"github.com/rclone/rclone/fs/fspath"
@@ -2932,6 +2933,56 @@ func TestSameObjectComparesIDs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, operations.SameObject(tc.src, tc.dst))
+		})
+	}
+}
+
+// tierObject records the tier it was set to
+type tierObject struct {
+	mockobject.Object
+	tier string
+}
+
+func (o *tierObject) SetTier(tier string) error {
+	o.tier = tier
+	return nil
+}
+
+func TestSetTierDryRunInteractive(t *testing.T) {
+	ctx, ci := fs.AddConfig(context.Background())
+	oldReadLine := config.ReadLine
+	defer func() { config.ReadLine = oldReadLine }()
+	f, err := mockfs.NewFs(ctx, "mock", "/", nil)
+	require.NoError(t, err)
+	o := &tierObject{Object: mockobject.New("file1")}
+	f.(*mockfs.Fs).AddObject(o)
+
+	for _, test := range []struct {
+		name    string
+		setTier func(tier string) error
+	}{
+		{"SetTier", func(tier string) error { return operations.SetTier(ctx, f, tier) }},
+		{"SetTierFile", func(tier string) error { return operations.SetTierFile(ctx, o, tier) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			o.tier = "hot"
+			ci.DryRun = true
+			require.NoError(t, test.setTier("cool"))
+			assert.Equal(t, "hot", o.tier)
+
+			ci.DryRun = false
+			ci.Interactive = true
+			config.ReadLine = func(string) string { return "n" }
+			require.NoError(t, test.setTier("cool"))
+			assert.Equal(t, "hot", o.tier)
+
+			config.ReadLine = func(string) string { return "y" }
+			require.NoError(t, test.setTier("cool"))
+			assert.Equal(t, "cool", o.tier)
+
+			ci.Interactive = false
+			require.NoError(t, test.setTier("archive"))
+			assert.Equal(t, "archive", o.tier)
 		})
 	}
 }
