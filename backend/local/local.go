@@ -1181,9 +1181,14 @@ func (f *Fs) Move(ctx context.Context, src fs.Object, remote string) (fs.Object,
 	}
 
 	// Check the source is still inside its root
-	err = srcObj.fs.checkSource(srcObj.path)
-	if err != nil {
-		return nil, err
+	if srcObj.fs.confineReads() {
+		fi, err := srcObj.fs.lstatRoot(srcObj.path)
+		if err != nil {
+			return nil, err
+		}
+		if (fi.Mode()&os.ModeSymlink != 0) != srcObj.translatedLink {
+			return nil, fs.ErrorObjectNotFound
+		}
 	}
 
 	// Do the move
@@ -2178,6 +2183,12 @@ func (o *Object) lstat() error {
 // Remove an object
 func (o *Object) Remove(ctx context.Context) error {
 	o.clearHashCache()
+	if o.fs.opt.TranslateSymlinks {
+		fi, err := o.fs.lstatRoot(o.path)
+		if err == nil && (fi.Mode()&os.ModeSymlink != 0) != o.translatedLink {
+			return nil
+		}
+	}
 	return o.fs.remove(o.path)
 }
 
