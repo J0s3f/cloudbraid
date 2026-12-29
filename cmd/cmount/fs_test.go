@@ -3,10 +3,13 @@
 package cmount
 
 import (
+	"context"
 	"fmt"
+	"runtime"
 	"testing"
 
 	_ "github.com/rclone/rclone/backend/local"
+	_ "github.com/rclone/rclone/backend/memory"
 	"github.com/rclone/rclone/cmd/mountlib"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/vfs"
@@ -42,25 +45,6 @@ func TestDirectIO(t *testing.T) {
 		})
 	}
 }
-
-//go:build cmount && ((linux && cgo) || (darwin && cgo) || (freebsd && cgo) || (openbsd && cgo) || windows)
-
-package cmount
-
-import (
-	"context"
-	"runtime"
-	"testing"
-
-	_ "github.com/rclone/rclone/backend/memory"
-	"github.com/rclone/rclone/cmd/mountlib"
-	"github.com/rclone/rclone/fs"
-	"github.com/rclone/rclone/vfs"
-	"github.com/rclone/rclone/vfs/vfscommon"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"github.com/winfsp/cgofuse/fuse"
-)
 
 func newTestFS(t *testing.T) *FS {
 	t.Helper()
