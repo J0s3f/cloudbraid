@@ -74,11 +74,13 @@ func init() {
 This holds the logged-in session established during config (after any
 two-factor step) so it can be reused.  When it expires, reconnect with
 "rclone config reconnect remote:".`,
+			Written:   true,
 			Hide:      fs.OptionHideBoth,
 			Sensitive: true,
 			Advanced:  true,
 		}, {
-			Name: "device_id",
+			Name:    "device_id",
+			Written: true,
 			Help: `Device id reported to the service (auto-generated if left blank).
 
 This identifies the rclone "device" to the service and appears in your
@@ -126,14 +128,26 @@ A custom client ID does not inherit the built-in application's secret.`,
 			Default:  "",
 			Advanced: true,
 		}, {
+			Name:    configTmpSession,
+			Hide:    fs.OptionHideBoth,
+			Written: true,
+			Help:    "Internal state of the login between configuration steps.",
+		}, {
+			Name:    configTmpSMS,
+			Hide:    fs.OptionHideBoth,
+			Written: true,
+			Help:    "Internal state of the SMS login between configuration steps.",
+		}, {
 			Name:      config.ConfigToken,
 			Help:      "OAuth token (set automatically by rclone config).",
+			Written:   true,
 			Hide:      fs.OptionHideBoth,
 			Sensitive: true,
 			Advanced:  true,
 		}, {
 			Name:      configOAuthCreds,
 			Help:      "OAuth token envelope last returned by the server (set automatically).",
+			Written:   true,
 			Hide:      fs.OptionHideBoth,
 			Sensitive: true,
 			Advanced:  true,

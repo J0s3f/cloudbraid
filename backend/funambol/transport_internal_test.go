@@ -150,8 +150,12 @@ func TestSAPITransportRouting(t *testing.T) {
 	resp, err := other.Get(server.URL + "/sapi/test")
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
-	require.Len(t, hellos, 1)
-	assert.NotEqual(t, uint16(0x0a0a), (<-hellos).CipherSuites[0]&0x0f0f)
+	// fshttp shares the ordinary transport between clients made with the same
+	// config, so this may reuse the OAuth connection. A new handshake must not
+	// be the SAPI one.
+	if len(hellos) > 0 {
+		assert.NotEqual(t, uint16(0x0a0a), (<-hellos).CipherSuites[0]&0x0f0f)
+	}
 }
 
 // The upload host the server publishes is a subdomain of the endpoint and gets

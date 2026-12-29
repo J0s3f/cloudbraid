@@ -208,6 +208,9 @@ func TestAgainstCryptomator(t *testing.T) {
 		item.Path = dest
 	}
 	copy := func(t *testing.T, fs fs.Fs, item fstest.Item, dest string) fstest.Item {
+		if fs.Features().Copy == nil {
+			t.Skip("the wrapped remote has no server-side copy")
+		}
 		_, err := fs.Features().Copy(t.Context(), get(t, fs, item.Path), dest)
 		assert.NoError(t, err)
 		item.Path = dest

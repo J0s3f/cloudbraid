@@ -34,6 +34,8 @@ var OptionsInfo = fs.Options{{
 	Name:    "pass",
 	Default: "",
 	Help:    "Password for authentication",
+
+	Sensitive: true,
 }}
 
 func init() {
