@@ -1,0 +1,57 @@
+---
+name: Website
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'docs/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # page dates come from the git history
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '~1.27'
+          cache: false
+
+      - name: Install Hugo
+        run: go install github.com/gohugoio/hugo@v0.173.2
+
+      - uses: actions/configure-pages@v6
+        id: pages
+
+      - name: Build website
+        run: hugo --source docs --baseURL "${{ steps.pages.outputs.base_url }}/" --destination "$PWD/public"
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deployment

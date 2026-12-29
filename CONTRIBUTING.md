@@ -1,3 +1,15 @@
+# Contributing to Cloudbraid
+
+Cloudbraid collects pull requests made to [rclone](https://github.com/rclone/rclone).
+Improvements to rclone itself are best made there, so that everyone gets them.
+Here, please report problems which only happen with Cloudbraid, or suggest an
+open rclone pull request worth adding.
+
+The rest of this file is rclone's own contributor guide, which also applies to
+code changes.
+
+---
+
 # Contributing to rclone
 
 This is a short guide on how to contribute things to rclone.
