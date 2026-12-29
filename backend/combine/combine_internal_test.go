@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -326,4 +327,59 @@ func entryNames(entries fs.DirEntries) (names []string) {
 	}
 	sort.Strings(names)
 	return names
+}
+
+type recordingUpdateObject struct {
+	fs.Object
+	remote        string
+	lastSrcRemote string
+}
+
+func (o *recordingUpdateObject) Remote() string { return o.remote }
+func (o *recordingUpdateObject) String() string { return o.remote }
+
+func (o *recordingUpdateObject) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) error {
+	o.lastSrcRemote = src.Remote()
+	return nil
+}
+
+func TestObjectUpdateOverridesRemote(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name           string
+		root           string
+		mountpoint     string
+		upstreamRemote string
+		srcRemote      string
+	}{
+		{
+			name:           "combine rooted in upstream subdirectory",
+			root:           "docs/dir",
+			mountpoint:     "docs",
+			upstreamRemote: "dir/x.bin",
+			srcRemote:      "x.bin",
+		},
+		{
+			name:           "combine rooted at root",
+			root:           "",
+			mountpoint:     "docs",
+			upstreamRemote: "dir/x.bin",
+			srcRemote:      "docs/dir/x.bin",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := &upstream{
+				dir:            tc.mountpoint,
+				pathAdjustment: newAdjustment(tc.root, tc.mountpoint),
+			}
+			inner := &recordingUpdateObject{remote: tc.upstreamRemote}
+			wrapped := u.newObject(inner)
+			require.Equal(t, tc.srcRemote, wrapped.Remote())
+
+			src := object.NewStaticObjectInfo(tc.srcRemote, time.Now(), 4, true, nil, nil)
+			err := wrapped.Update(ctx, bytes.NewReader([]byte("data")), src)
+			require.NoError(t, err)
+			assert.Equal(t, tc.upstreamRemote, inner.lastSrcRemote)
+		})
+	}
 }
