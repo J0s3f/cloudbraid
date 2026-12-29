@@ -959,7 +959,7 @@ func TestItemStoreModTime(t *testing.T) {
 	opt.WriteBack = 0
 
 	ctx, cancel := context.WithCancel(context.Background())
-	c, err := New(ctx, rec, &opt, addVirtual)
+	c, err := New(ctx, rec, &opt, addVirtual, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		err := c.CleanUp()
