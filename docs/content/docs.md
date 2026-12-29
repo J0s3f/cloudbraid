@@ -58,6 +58,7 @@ See the following for detailed instructions for
 - [Google Drive](/drive/)
 - [Google Photos](/googlephotos/)
 - [GoPro Media Library](/gopro/)
+- [harbor0](/harbor0/)
 - [Hasher](/hasher/) - to handle checksums for other remotes
 - [HDFS](/hdfs/)
 - [Hetzner Storage Box](/sftp/#hetzner-storage-box)

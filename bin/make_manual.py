@@ -58,6 +58,7 @@ docs = [
     "drive.md",
     "googlephotos.md",
     "gopro.md",
+    "harbor0.md",
     "hasher.md",
     "huaweidrive.md",
     "hdfs.md",
