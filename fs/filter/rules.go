@@ -358,15 +358,19 @@ func parseRules(opt *RulesOpt, flagPrefix string, add addFn, clear clearFn) (err
 		fs.Errorf(nil, "Mixing --%[1]sinclude, --%[1]sexclude or --%[1]sfilter can change rule order. Use --%[1]sfilter rules to specify the order", flagPrefix)
 	}
 
+	clearAndReset := func() {
+		clear()
+		addImplicitExclude = false
+	}
 	for _, rule := range opt.FilterRule {
-		err = addRule(rule, add, clear)
+		err = addRule(rule, add, clearAndReset)
 		if err != nil {
 			return err
 		}
 	}
 	for _, rule := range opt.FilterFrom {
 		err := forEachLine(rule, false, false, func(rule string) error {
-			return addRule(rule, add, clear)
+			return addRule(rule, add, clearAndReset)
 		})
 		if err != nil {
 			return err
