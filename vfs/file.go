@@ -804,7 +804,7 @@ func (f *File) Remove() (err error) {
 			return nil
 		}
 		err := f.o.Remove(f.ctx)
-		if errors.Is(err, fs.ErrorObjectNotFound) || os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrorObjectNotFound) || errors.Is(err, os.ErrNotExist) {
 			err = nil
 		}
 		if err == nil {
