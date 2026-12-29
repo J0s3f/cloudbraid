@@ -65,6 +65,8 @@ rclone.org website.`,
 		now := time.Now().Format(time.RFC3339)
 
 		// Create the directory structure
+		// the pages are named and written for "rclone" throughout
+		delete(cmd.Root.Annotations, cobra.CommandDisplayNameAnnotation)
 		root := args[0]
 		out := filepath.Join(root, "commands")
 		err := file.MkdirAll(out, 0777)

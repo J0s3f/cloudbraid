@@ -53,6 +53,7 @@ See the [global flags page](/flags/) for global options not listed here.
 * [rclone serve restic](/commands/rclone_serve_restic/)	 - Serve the remote for restic's REST API.
 * [rclone serve s3](/commands/rclone_serve_s3/)	 - Serve remote:path over s3.
 * [rclone serve sftp](/commands/rclone_serve_sftp/)	 - Serve the remote over SFTP.
+* [rclone serve smb](/commands/rclone_serve_smb/)	 - Serve the remote over SMB.
 * [rclone serve webdav](/commands/rclone_serve_webdav/)	 - Serve remote:path over WebDAV.
 
 
