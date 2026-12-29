@@ -192,9 +192,9 @@ drwxrwxr-x. 2 opc opc 6 Apr 7 18:17 bucket-c
 
 ## Step 5: Identify Rclone mount CLI configuration settings to use
 
-Please read through this [rclone mount](https://rclone.org/commands/rclone_mount/)
+Please read through this [rclone mount](/commands/rclone_mount/)
 page completely to really understand the mount and its flags, what is rclone
-[virtual file system](https://rclone.org/commands/rclone_mount/#vfs-virtual-file-system)
+[virtual file system](/commands/rclone_mount/#vfs-virtual-file-system)
 mode settings and how to effectively use them for desired Read/Write consistencies.
 
 Local File systems expect things to be 100% reliable, whereas cloud storage

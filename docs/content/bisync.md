@@ -8,7 +8,7 @@ versionIntroduced: "v1.58"
 
 `bisync` is considered an **advanced command**, so use with care.
 Make sure you have read and understood the entire
-[manual](https://rclone.org/bisync) (especially the [Limitations](#limitations)
+[manual](/bisync) (especially the [Limitations](#limitations)
 section) before using, or data loss can result. Questions can be asked in the
 [Rclone Forum](https://forum.rclone.org/).
 
@@ -1942,6 +1942,6 @@ about *Unison* and synchronization in general.
 
 ## Changelog
 
-Changes to bisync are listed in the [rclone changelog](/changelog/).
+Changes to bisync are listed in the [rclone changelog](https://rclone.org/changelog/).
 The changelog this page kept until `v1.76` is
 [archived on GitHub](https://github.com/rclone/rclone/blob/0891ce30606c726990c98d70812d31b555782791/docs/content/bisync.md?plain=1#L1934-L2061).

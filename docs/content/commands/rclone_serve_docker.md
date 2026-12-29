@@ -39,7 +39,7 @@ or parse new `/etc/docker/plugins/rclone.spec`. Until you restart, any
 volume related docker commands will timeout trying to access the old socket.
 Running directly is supported on **Linux only**, not on Windows or MacOS.
 This is not a problem with managed plugin mode described in details
-in the [full documentation](https://rclone.org/docker).
+in the [full documentation](/docker).
 
 The command will create volume mounts under the path given by `--base-dir`
 (by default `/var/lib/docker-volumes/rclone` available only to root)

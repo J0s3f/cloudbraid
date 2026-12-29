@@ -115,7 +115,7 @@ y/e/d>
 
 **Important** The cryptomator password stored in `rclone.conf` is lightly
 obscured. That only protects it from cursory inspection. It is not
-secure unless [configuration encryption](https://rclone.org/docs/#configuration-encryption)
+secure unless [configuration encryption](/docs/#configuration-encryption)
 of `rclone.conf` is specified.
 
 A long passphrase is recommended, or `rclone config` can generate a

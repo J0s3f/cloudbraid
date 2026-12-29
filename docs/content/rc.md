@@ -2590,8 +2590,8 @@ still consider them during sync calls.
 - workdir - (string) Use custom working dir - useful for testing. (default:
 /home/ncw/.cache/rclone/bisync)  
 
-See [bisync command help](https://rclone.org/commands/rclone_bisync/)
-and [full bisync description](https://rclone.org/bisync/)
+See [bisync command help](/commands/rclone_bisync/)
+and [full bisync description](/bisync/)
 for more information.
 
 ### sync/copy: copy a directory from source remote to destination remote {#sync-copy}

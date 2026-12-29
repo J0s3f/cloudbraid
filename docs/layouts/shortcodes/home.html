@@ -1,0 +1,18 @@
+<div class="hero">
+  <img src="/img/cloudbraid-icon.svg" alt="Cloudbraid logo">
+  <h1>Cloudbraid</h1>
+  <p>rclone with many of its open pull requests already merged in. New storage backends, new features and fixes you would otherwise have to wait for.</p>
+  <a class="btn btn-primary btn-lg" href="/downloads/">Download</a>
+  <a class="btn btn-outline-secondary btn-lg" href="/whats-added/">See what's added</a>
+</div>
+<div class="warning-box">
+  <p><strong>Less stable than rclone.</strong> Cloudbraid is an unofficial fork, made because upstream is slow to merge pull requests. Not every change has been reviewed line by line, most have never been tried against a real cloud account, and some were combined by hand where they overlapped. Keep backups, use <code>--dry-run</code> first, and use <a href="https://rclone.org">official rclone</a> when you need something you can rely on.</p>
+</div>
+<div class="feature-grid">
+  <div class="feature"><h3>Eight more backends</h3><p><a href="/bunny/">Bunny.net</a>, <a href="/cryptomator/">Cryptomator</a>, <a href="/funambol/">Funambol</a>, <a href="/gopro/">GoPro</a>, <a href="/harbor0/">harbor0</a>, <a href="/remotestorage/">remoteStorage</a>, <a href="/smugmug/">SmugMug</a> and <a href="/tarkle/">Tarkle</a>.</p></div>
+  <div class="feature"><h3>Serve over SMB</h3><p><code>braid serve smb</code> turns any remote into a Windows, macOS or Linux network share.</p></div>
+  <div class="feature"><h3>New Proton Drive</h3><p>The <a href="/protondrive/">Proton Drive</a> backend now uses Proton's official SDK.</p></div>
+  <div class="feature"><h3>Faster encryption</h3><p>Large files go to <a href="/crypt/">crypt</a> remotes in parallel.</p></div>
+  <div class="feature"><h3>Sturdier mounts</h3><p>Fixes for caching, renaming and deleting files which are still uploading.</p></div>
+  <div class="feature"><h3>Familiar</h3><p>Same commands, same configuration file and same remotes as rclone.</p></div>
+</div>

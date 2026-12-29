@@ -8,15 +8,15 @@ versionIntroduced: "v1.33"
 
 Rclone `crypt` remotes encrypt and decrypt other remotes.
 
-A remote of type `crypt` does not access a [storage system](https://rclone.org/overview/)
+A remote of type `crypt` does not access a [storage system](/overview/)
 directly, but instead wraps another remote, which in turn accesses
-the storage system. This is similar to how [alias](https://rclone.org/alias/),
-[union](https://rclone.org/union/), [chunker](https://rclone.org/chunker/)
+the storage system. This is similar to how [alias](/alias/),
+[union](/union/), [chunker](/chunker/)
 and a few others work. It makes the usage very flexible, as you can
 add a layer, in this case an encryption layer, on top of any other
 backend, even in multiple layers. Rclone's functionality
 can be used as with any other remote, for example you can
-[mount](https://rclone.org/commands/rclone_mount/) a crypt remote.
+[mount](/commands/rclone_mount/) a crypt remote.
 
 Accessing a storage system through a crypt remote realizes client-side
 encryption, which makes it safe to keep your data in a location you do
@@ -36,7 +36,7 @@ key. The password can be supplied by user, or you may chose to let rclone
 generate one. It will be stored in the configuration file, in a lightly obscured
 form. If you are in an environment where you are not able to keep your
 configuration secured, you should add
-[configuration encryption](https://rclone.org/docs/#configuration-encryption)
+[configuration encryption](/docs/#configuration-encryption)
 as protection. As long as you have this configuration file, you will be able to
 decrypt your data. Without the configuration file, as long as you remember
 the password (or keep it in a safe place), you can re-create the configuration
@@ -176,7 +176,7 @@ y/e/d>
 
 **Important** The crypt password stored in `rclone.conf` is lightly
 obscured. That only protects it from cursory inspection. It is not
-secure unless [configuration encryption](https://rclone.org/docs/#configuration-encryption)
+secure unless [configuration encryption](/docs/#configuration-encryption)
 of `rclone.conf` is specified.
 
 A long passphrase is recommended, or `rclone config` can generate a

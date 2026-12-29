@@ -569,7 +569,7 @@ Upload file batching sync|async|off.
 
 This sets the batch mode used by rclone.
 
-For full info see [the main docs](https://rclone.org/dropbox/#batch-mode)
+For full info see [the main docs](/dropbox/#batch-mode)
 
 This has 3 possible values
 

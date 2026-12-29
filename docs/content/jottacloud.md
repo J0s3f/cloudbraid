@@ -89,7 +89,7 @@ the same remote. Eventually there will now be a token refresh attempt with an
 invalidated token, i.e. refresh token reuse, resulting in both instances
 starting to fail with the "invalid_grant" error. It is possible to copy remote
 configurations, but you must then replace the token for one of them using the
-[config reconnect](https://rclone.org/commands/rclone_config_reconnect/)
+[config reconnect](/commands/rclone_config_reconnect/)
 command.
 
 You can get some overview of your active tokens in your service's web user

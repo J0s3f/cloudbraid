@@ -4,7 +4,7 @@ description: "Rclone docs for Funambol / OneMediaHub personal cloud (O2 Cloud, M
 versionIntroduced: "v1.76"
 ---
 
-# {{< icon "fa fa-cloud" >}} Funambol / OneMediaHub
+# Funambol / OneMediaHub
 
 This backend talks to the [Funambol](https://www.funambol.com/) /
 **OneMediaHub** ("SAPI") personal-cloud platform.  The platform is

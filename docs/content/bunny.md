@@ -4,7 +4,7 @@ description: "Rclone docs for Bunny.net Storage backend."
 versionIntroduced: "v1.74"
 ---
 
-# {{< icon "fa fa-cloud" >}} Bunny.net Storage
+# Bunny.net Storage
 
 [Bunny.net](https://bunny.net/) is a content delivery platform that includes
 edge storage. Bunny Storage provides a simple HTTP-based object storage API

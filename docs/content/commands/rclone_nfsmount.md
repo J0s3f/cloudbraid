@@ -71,10 +71,10 @@ The umount operation can fail, for example when the mountpoint is busy.
 When that happens, it is the user's responsibility to stop the mount manually.
 
 The size of the mounted file system will be set according to information retrieved
-from the remote, the same as returned by the [rclone about](https://rclone.org/commands/rclone_about/)
+from the remote, the same as returned by the [rclone about](/commands/rclone_about/)
 command. Remotes with unlimited storage may report the used size only,
 then an additional 1 PiB of free space is assumed. If the remote does not
-[support](https://rclone.org/overview/#optional-features) the about feature
+[support](/overview/#optional-features) the about feature
 at all, then 1 PiB is set as both the total and the free size.
 
 ## Installing on Windows
@@ -264,10 +264,10 @@ processes as the SYSTEM account. Another alternative is to run the mount
 command from a Windows Scheduled Task, or a Windows Service, configured
 to run as the SYSTEM account. A third alternative is to use the
 [WinFsp.Launcher infrastructure](https://github.com/winfsp/winfsp/wiki/WinFsp-Service-Architecture)).
-Read more in the [install documentation](https://rclone.org/install/).
+Read more in the [install documentation](/install/).
 Note that when running rclone as another user, it will not use
 the configuration file from your profile unless you tell it to
-with the [`--config`](https://rclone.org/docs/#config-string) option.
+with the [`--config`](/docs/#config-string) option.
 Note also that it is now the SYSTEM account that will have the owner
 permissions, and other accounts will have permissions according to the
 group or others scopes. As mentioned above, these will then not get the
@@ -289,7 +289,7 @@ a macOS kernel extension (kext). FUSE-T is an alternative FUSE system which
 ### Unicode Normalization
 
 It is highly recommended to keep the default of `--no-unicode-normalization=false`
-for all `mount` and `serve` commands on macOS. For details, see [vfs-case-sensitivity](https://rclone.org/commands/rclone_mount/#vfs-case-sensitivity).
+for all `mount` and `serve` commands on macOS. For details, see [vfs-case-sensitivity](/commands/rclone_mount/#vfs-case-sensitivity).
 
 ### NFS mount
 

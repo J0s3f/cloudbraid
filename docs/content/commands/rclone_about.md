@@ -60,7 +60,7 @@ Not all backends print all fields. Information is not included if it is not
 provided by a backend. Where the value is unlimited it is omitted.
 
 Some backends does not support the `rclone about` command at all,
-see complete list in [documentation](https://rclone.org/overview/#optional-features).
+see complete list in [documentation](/overview/#optional-features).
 
 ```
 rclone about remote: [flags]

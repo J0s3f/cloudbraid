@@ -219,7 +219,7 @@ such as `lsf -R` will use ListR by default. To disable this, include the
 `sync` don't use ListR by default. To force using the ListR method, include the
 `--fast-list` option.
 
-There are pros and cons of using the ListR method, refer to [rclone documentation](https://rclone.org/docs/#fast-list).
+There are pros and cons of using the ListR method, refer to [rclone documentation](/docs/#fast-list).
 In general, the sync command over an existing deep tree on the remote will
 run faster with the "--fast-list" flag but with extra memory usage as a side effect.
 It might also result in higher CPU utilization but the whole task can be completed

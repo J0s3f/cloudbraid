@@ -568,8 +568,8 @@ this capability cannot determine free space for an rclone mount or
 use policy `mfs` (most free space) as a member of an rclone union
 remote.
 
-See [List of backends that do not support rclone about](https://rclone.org/overview/#optional-features)
-See [rclone about](https://rclone.org/commands/rclone_about/)
+See [List of backends that do not support rclone about](/overview/#optional-features)
+See [rclone about](/commands/rclone_about/)
 
 ### Downloading Images
 
@@ -666,7 +666,7 @@ users.
 client_id.  New remotes created with `rclone config` will warn you if
 you leave the client_id blank.
 
-Please follow the steps in [the google drive docs](https://rclone.org/drive/#making-your-own-client-id)
+Please follow the steps in [the google drive docs](/drive/#making-your-own-client-id)
 with the following differences:
 
 - At step 3, instead of enabling the "Google Drive API", search for and

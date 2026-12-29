@@ -4,10 +4,10 @@
     "group": "groups",
     "menu": "menu"
   },
-  "baseurl": "https://rclone.org",
-  "title": "rclone - rsync for cloud storage",
-  "description": "rclone - rsync for cloud storage: google drive, s3, gcs, azure, dropbox, box...",
-  "canonifyurls": false,
+  "baseurl": "https://j0s3f.github.io/cloudbraid/",
+  "title": "Cloudbraid - rclone with open pull requests merged",
+  "description": "Cloudbraid is an unofficial rclone build with many open pull requests merged in.",
+  "canonifyurls": true,
   "disableKinds": [
     "taxonomy"
   ],
@@ -32,6 +32,14 @@
       },
       "renderer": {
         "unsafe": false
+      },
+      "renderHooks": {
+        "link": {
+          "useEmbedded": "never"
+        },
+        "image": {
+          "useEmbedded": "never"
+        }
       }
     },
     "highlight": {

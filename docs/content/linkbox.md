@@ -136,7 +136,7 @@ Properties:
 
 ## Limitations
 
-Invalid UTF-8 bytes will also be [replaced](https://rclone.org/overview/#invalid-utf8),
+Invalid UTF-8 bytes will also be [replaced](/overview/#invalid-utf8),
 as they can't be used in JSON strings.
 
 Linkbox converts file extensions to lower case on upload, so a file

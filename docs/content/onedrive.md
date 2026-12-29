@@ -1178,7 +1178,7 @@ Example for OneDrive Business:
 ```
 
 To write permissions, pass in a "permissions" metadata key using this same
-format. The [`--metadata-mapper`](https://rclone.org/docs/#metadata-mapper) tool can
+format. The [`--metadata-mapper`](/docs/#metadata-mapper) tool can
 be very helpful for this.
 
 When adding permissions, an email address can be provided in the `User.ID` or

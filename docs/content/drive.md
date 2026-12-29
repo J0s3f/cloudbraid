@@ -537,7 +537,7 @@ For shortcuts pointing to folders:
 - **NB** When deleting with `rclone remove` or `rclone mount` the contents of the
   linked folder will be deleted.
 
-The [rclone backend](https://rclone.org/commands/rclone_backend/) command can be
+The [rclone backend](/commands/rclone_backend/) command can be
 used to create shortcuts.
 
 Shortcuts can be completely ignored with the `--drive-skip-shortcuts` flag
