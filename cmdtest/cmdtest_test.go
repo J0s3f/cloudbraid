@@ -156,18 +156,18 @@ func TestCmdTest(t *testing.T) {
 	out, err := rclone("version")
 	t.Log("rclone version\n" + out)
 	if assert.NoError(t, err) {
-		assert.Contains(t, out, "rclone v")
+		assert.Contains(t, out, "braid v")
 		assert.Contains(t, out, "version: ")
 		assert.NotContains(t, out, "Error:")
 		assert.NotContains(t, out, "--help")
 		assert.NotContains(t, out, " DEBUG : ")
-		assert.Regexp(t, "rclone\\s+v\\d+\\.\\d+", out) // rclone v_.__
+		assert.Regexp(t, "braid\\s+v\\d+\\.\\d+", out) // braid v_.__
 	}
 
 	// Test multiple arguments and DEBUG output
 	out, err = rclone("version", "-vv")
 	if assert.NoError(t, err) {
-		assert.Contains(t, out, "rclone v")
+		assert.Contains(t, out, "braid v")
 		assert.Contains(t, out, " DEBUG : ")
 	}
 
@@ -182,7 +182,7 @@ func TestCmdTest(t *testing.T) {
 	env := "RCLONE_LOG_LEVEL=DEBUG"
 	out, err = rcloneEnv(env, "version")
 	if assert.NoError(t, err) {
-		assert.Contains(t, out, "rclone v")
+		assert.Contains(t, out, "braid v")
 		assert.Contains(t, out, " DEBUG : ")
 	}
 
@@ -190,7 +190,7 @@ func TestCmdTest(t *testing.T) {
 	env = "RCLONE_LOG_LEVEL=DEBUG;RCLONE_LOG_FORMAT=date,shortfile;RCLONE_STATS=173ms"
 	out, err = rcloneEnv(env, "version")
 	if assert.NoError(t, err) {
-		assert.Contains(t, out, "rclone v")
+		assert.Contains(t, out, "braid v")
 		assert.Contains(t, out, " DEBUG : ")
 		assert.Regexp(t, "[^\\s]+\\.go:\\d+:", out) // ___.go:__:
 		assert.Contains(t, out, "173ms")
