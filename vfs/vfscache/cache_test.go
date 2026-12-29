@@ -817,7 +817,7 @@ func TestCacheReloadOSEncodedName(t *testing.T) {
 			opt1.HandleCaching = 0
 			opt1.WriteBack = fs.Duration(time.Hour)
 			ctx1, cancel1 := context.WithCancel(context.Background())
-			c1, err := New(ctx1, r.Fremote, &opt1, addVirtual)
+			c1, err := New(ctx1, r.Fremote, &opt1, addVirtual, nil)
 			require.NoError(t, err)
 			item, found := c1.get(test.name)
 			require.False(t, found)
@@ -834,7 +834,7 @@ func TestCacheReloadOSEncodedName(t *testing.T) {
 			opt2.WriteBack = 0
 			ctx2, cancel2 := context.WithCancel(context.Background())
 			defer cancel2()
-			c2, err := New(ctx2, r.Fremote, &opt2, addVirtual)
+			c2, err := New(ctx2, r.Fremote, &opt2, addVirtual, nil)
 			require.NoError(t, err)
 			defer func() {
 				assert.NoError(t, c2.CleanUp())
