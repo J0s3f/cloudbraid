@@ -266,7 +266,7 @@ func TestAgainstCryptomator(t *testing.T) {
 		testCases(t, strings.Repeat(".", 1000))
 	})
 
-	t.Run("UnicodeNormalization", func (t *testing.T) {
+	t.Run("UnicodeNormalization", func(t *testing.T) {
 		rcloneFs, cryptomFs, check := makeFses(t)
 
 		weirdName := "D\u031B\u0323\u0307"

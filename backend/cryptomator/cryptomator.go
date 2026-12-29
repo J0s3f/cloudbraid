@@ -355,8 +355,8 @@ func (f *Fs) decryptListEntries(ctx context.Context, dir string, dirID string, e
 			// It's a directory!
 			dirIDPath := f.dirIDPath(string(dirID))
 
- 			// Turning that path into an fs.Directory is really annoying. The only thing in the standard Fs interface that returns fs.Directory objects is List, so we have to list the parent.
- 			// TODO: scaling problem? this List will take time proportional to the total number of directories in the entire vault...divided by 256
+			// Turning that path into an fs.Directory is really annoying. The only thing in the standard Fs interface that returns fs.Directory objects is List, so we have to list the parent.
+			// TODO: scaling problem? this List will take time proportional to the total number of directories in the entire vault...divided by 256
 			dirIDLeaf := path.Base(dirIDPath)
 			dirIDParent := path.Dir(dirIDPath)
 			subEntries, err := f.wrapped.List(ctx, dirIDParent)
