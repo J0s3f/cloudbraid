@@ -1164,8 +1164,16 @@ func readMetadata(ctx context.Context, mo fs.Object) (meta *ObjectMetadata, err 
 	}
 	jr := json.NewDecoder(bytes.NewReader(data))
 	meta = new(ObjectMetadata)
-	if err = jr.Decode(meta); err != nil {
+	// Files written before v1.72 store the gzip metadata in CompressionMetadata
+	data := struct {
+		*ObjectMetadata
+		CompressionMetadata *sgzip.GzipMetadata
+	}{ObjectMetadata: meta}
+	if err = jr.Decode(&data); err != nil {
 		return nil, err
+	}
+	if meta.CompressionMetadataGzip == nil {
+		meta.CompressionMetadataGzip = data.CompressionMetadata
 	}
 	if err = meta.validate(); err != nil {
 		return nil, err
