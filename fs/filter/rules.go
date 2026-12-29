@@ -360,7 +360,7 @@ func parseRules(opt *RulesOpt, flagPrefix string, add addFn, clear clearFn) (err
 
 	clearAndReset := func() {
 		clear()
-		addImplicitExclude = false
+		hasInclude = false
 	}
 	for _, rule := range opt.FilterRule {
 		err = addRule(rule, add, clearAndReset)
