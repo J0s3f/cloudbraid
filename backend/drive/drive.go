@@ -3519,7 +3519,7 @@ func (f *Fs) changeNotifyRunner(ctx context.Context, notifyFunc func(string, fs.
 			return f.shouldRetry(ctx, err)
 		})
 		if err != nil {
-			return
+			return pageToken, err
 		}
 
 		type entryType struct {
@@ -3584,7 +3584,7 @@ func (f *Fs) changeNotifyRunner(ctx context.Context, notifyFunc func(string, fs.
 		case changeList.NextPageToken != "":
 			pageToken = changeList.NextPageToken
 		default:
-			return
+			return pageToken, nil
 		}
 	}
 }
