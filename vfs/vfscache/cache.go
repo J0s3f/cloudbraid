@@ -451,6 +451,7 @@ func (c *Cache) Rename(name string, newName string, newObj fs.Object) (err error
 		// mark any displaced item as stolen
 		if displaced := c.item[newName]; displaced != nil && displaced != item {
 			displaced.steal()
+			displaced.displace()
 		}
 		c.item[newName] = item
 		delete(c.item, name)
