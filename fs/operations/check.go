@@ -103,7 +103,7 @@ func (c *checkMarch) DstOnly(dst fs.DirEntry) (recurse bool) {
 		if c.opt.ReportDirs {
 			err := fmt.Errorf("directory not in %v", c.opt.Fsrc)
 			fs.Errorf(dst, "%v", err)
-			_ = fs.CountError(err)
+			_ = fs.CountError(c.ctx, err)
 			c.differences.Add(1)
 			c.srcDirsMissing.Add(1)
 		}
@@ -129,7 +129,7 @@ func (c *checkMarch) SrcOnly(src fs.DirEntry) (recurse bool) {
 		if c.opt.ReportDirs {
 			err := fmt.Errorf("directory not in %v", c.opt.Fdst)
 			fs.Errorf(src, "%v", err)
-			_ = fs.CountError(err)
+			_ = fs.CountError(c.ctx, err)
 			c.differences.Add(1)
 			c.dstDirsMissing.Add(1)
 		}
