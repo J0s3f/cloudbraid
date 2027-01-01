@@ -1548,7 +1548,7 @@ func newCountingItemTestCache(t *testing.T) (r *fstest.Run, c *Cache, counting *
 
 	ctx, cancel := context.WithCancel(context.Background())
 	avInfos = nil
-	c, err := New(ctx, counting, &opt, addVirtual)
+	c, err := New(ctx, counting, &opt, addVirtual, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		err := c.CleanUp()
