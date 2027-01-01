@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"path"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -57,8 +58,8 @@ func (f *Fs) shouldRetry(ctx context.Context, err error) (bool, error) {
 	if httpErr, ok := errors.AsType[*sdkerrors.HTTPError](err); ok {
 		switch httpErr.StatusCode() {
 		case 401:
-			if !f.authFailed {
-				authErr := f.reAuthorize(ctx)
+			if !f.auth.hasFailed() {
+				authErr := f.auth.reAuthorize(ctx)
 				if authErr != nil {
 					fs.Debugf(f, "Re-authorization failed: %v", authErr)
 					return false, err
@@ -254,10 +255,7 @@ type Fs struct {
 	features     *fs.Features
 	pacer        *fs.Pacer
 	tokenRenewer *oauthutil.Renew
-	bridgeUser   string
-	userID       string
-	authMu       sync.Mutex
-	authFailed   bool
+	auth         *authState // login state, updated by the token renewer
 }
 
 // Object holds the data for a remote file object
@@ -349,6 +347,13 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		opt:  *opt,
 		m:    m,
 		cfg:  cfg,
+		auth: &authState{
+			name:  name,
+			m:     m,
+			email: opt.Email,
+			pass:  opt.Pass,
+			cfg:   cfg,
+		},
 	}
 
 	f.pacer = fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(minSleep), pacer.MaxSleep(maxSleep), pacer.DecayConstant(decayConstant)))
@@ -364,7 +369,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		var httpErr *sdkerrors.HTTPError
 		if errors.As(err, &httpErr) && httpErr.StatusCode() == 401 {
 			fs.Debugf(f, "getUserInfo returned 401, attempting re-auth")
-			authErr := f.refreshOrReLogin(ctx)
+			authErr := f.auth.refreshOrReLogin(ctx)
 			if authErr != nil {
 				return nil, fmt.Errorf("failed to fetch user info (re-auth failed: %w): %w", authErr, err)
 			}
@@ -387,8 +392,8 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 	f.cfg.RootFolderID = userInfo.RootFolderID
 	f.cfg.Bucket = userInfo.Bucket
 	f.cfg.BasicAuthHeader = computeBasicAuthHeader(userInfo.BridgeUser, userInfo.UserID)
-	f.bridgeUser = userInfo.BridgeUser
-	f.userID = userInfo.UserID
+	f.auth.bridgeUser = userInfo.BridgeUser
+	f.auth.userID = userInfo.UserID
 
 	// The refresh endpoint rotates the token on every successful call.
 	// Persist the rotated token so routine use keeps the stored token
@@ -414,12 +419,15 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 	}).Fill(ctx, f)
 
 	if ts != nil {
+		// The renewer refers to f.auth rather than f, so it doesn't
+		// keep an idle f from being garbage collected, and is
+		// stopped when f is.
+		a := f.auth
 		f.tokenRenewer = oauthutil.NewRenew(f.String(), ts, func() error {
-			f.authMu.Lock()
-			defer f.authMu.Unlock()
-			return f.refreshOrReLogin(ctx)
+			return a.renew(ctx)
 		})
 		f.tokenRenewer.Start()
+		runtime.AddCleanup(f, (*oauthutil.Renew).Shutdown, f.tokenRenewer)
 	}
 
 	f.dirCache = dircache.New(f.root, cfg.RootFolderID, f)
@@ -437,8 +445,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 			features:     f.features,
 			pacer:        f.pacer,
 			tokenRenewer: f.tokenRenewer,
-			bridgeUser:   f.bridgeUser,
-			userID:       f.userID,
+			auth:         f.auth,
 		}
 		tempF.dirCache = dircache.New(newRoot, f.cfg.RootFolderID, tempF)
 

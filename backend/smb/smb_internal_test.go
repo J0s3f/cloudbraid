@@ -90,9 +90,9 @@ func TestUploadConnectionReuse(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, o.Remove(ctx)) }()
 
-	f.poolMu.Lock()
-	pooled := len(f.pool)
-	f.poolMu.Unlock()
+	f.pool.mu.Lock()
+	pooled := len(f.pool.conns)
+	f.pool.mu.Unlock()
 	assert.Equal(t, 1, pooled, "upload should leave exactly one connection in the pool")
 }
 
@@ -196,21 +196,22 @@ func TestConnPoolLIFOAndIdleEviction(t *testing.T) {
 		opt: Options{
 			IdleTimeout: fs.Duration(time.Minute),
 		},
+		pool: &connPool{},
 	}
 
 	now := time.Now()
 	expired := &conn{shareName: "share", lastUsed: now.Add(-2 * time.Minute)}
 	olderValid := &conn{shareName: "share", lastUsed: now.Add(-20 * time.Second)}
 	newest := &conn{shareName: "share", lastUsed: now.Add(-1 * time.Second)}
-	f.pool = []*conn{expired, olderValid, newest}
+	f.pool.conns = []*conn{expired, olderValid, newest}
 
 	got, err := f.getConnection(ctx, "share")
 	require.NoError(t, err)
 	assert.Same(t, newest, got, "pool should return most recently used connection (LIFO)")
 
-	f.poolMu.Lock()
-	remaining := append([]*conn(nil), f.pool...)
-	f.poolMu.Unlock()
+	f.pool.mu.Lock()
+	remaining := append([]*conn(nil), f.pool.conns...)
+	f.pool.mu.Unlock()
 	require.Len(t, remaining, 1, "expired idle connection should be evicted")
 	assert.Same(t, olderValid, remaining[0])
 
@@ -218,9 +219,9 @@ func TestConnPoolLIFOAndIdleEviction(t *testing.T) {
 	require.NoError(t, err)
 	assert.Same(t, olderValid, got2)
 
-	f.poolMu.Lock()
-	assert.Empty(t, f.pool)
-	f.poolMu.Unlock()
+	f.pool.mu.Lock()
+	assert.Empty(t, f.pool.conns)
+	f.pool.mu.Unlock()
 }
 
 func TestPutConnectionDiscardsFailedAndKeepsNotExist(t *testing.T) {
@@ -228,23 +229,24 @@ func TestPutConnectionDiscardsFailedAndKeepsNotExist(t *testing.T) {
 		opt: Options{
 			IdleTimeout: fs.Duration(time.Minute),
 		},
+		pool: &connPool{},
 	}
 
 	okConn := &conn{shareName: "share"}
 	f.putConnection(&okConn, nil)
 	assert.Nil(t, okConn)
-	assert.Len(t, f.pool, 1)
-	assert.False(t, f.pool[0].lastUsed.IsZero())
+	assert.Len(t, f.pool.conns, 1)
+	assert.False(t, f.pool.conns[0].lastUsed.IsZero())
 
 	notExistConn := &conn{shareName: "share"}
 	f.putConnection(&notExistConn, os.ErrNotExist)
 	assert.Nil(t, notExistConn)
-	assert.Len(t, f.pool, 2)
+	assert.Len(t, f.pool.conns, 2)
 
 	failedConn := &conn{shareName: "share"}
 	f.putConnection(&failedConn, errors.New("read tcp: i/o timeout"))
 	assert.Nil(t, failedConn)
-	assert.Len(t, f.pool, 2, "connection failing after transport error must not be pooled")
+	assert.Len(t, f.pool.conns, 2, "connection failing after transport error must not be pooled")
 }
 
 // TestBrokenConnectionNotPooled checks that a connection which fails during an
@@ -297,16 +299,16 @@ func TestBrokenConnectionNotPooled(t *testing.T) {
 			c, err := f.getConnection(ctx, share)
 			require.NoError(t, err)
 			require.NoError(t, (*c.conn).Close())
-			f.poolMu.Lock()
-			f.pool = append(f.pool, c)
-			f.poolMu.Unlock()
+			f.pool.mu.Lock()
+			f.pool.conns = append(f.pool.conns, c)
+			f.pool.mu.Unlock()
 
 			require.Error(t, test.op())
 
-			f.poolMu.Lock()
-			defer f.poolMu.Unlock()
-			assert.NotContains(t, f.pool, c)
-			f.pool = nil
+			f.pool.mu.Lock()
+			defer f.pool.mu.Unlock()
+			assert.NotContains(t, f.pool.conns, c)
+			f.pool.conns = nil
 		})
 	}
 }
