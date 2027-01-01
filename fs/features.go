@@ -43,6 +43,10 @@ type Features struct {
 	ChunkWriterVariableSize  bool // set if the chunk writer takes chunks of a size other than ChunkWriterInfo.ChunkSize, within its MinChunkSize and MaxChunkSize
 	DoubleSlash              bool // set if backend supports double slashes in paths
 
+	// CanonicalPath returns the absolute local path with symlinks resolved.
+	// An empty remote refers to the root. It returns an error if resolution fails.
+	CanonicalPath func(remote string) (string, error)
+
 	// Purge all files in the directory specified
 	//
 	// Implement this if you have a way of deleting all the files
