@@ -606,7 +606,7 @@ func TestParseLargeDocumentAllocation(t *testing.T) {
 	runtime.ReadMemStats(&after)
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"file"}, names)
+	assert.Equal(t, []listingEntry{{name: "file", size: -1}}, names)
 	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(32*1024*1024))
 }
 

@@ -24,7 +24,7 @@ func (o *removeCounter) Remove(ctx context.Context) error {
 }
 
 // A backend with MoveOverwrites keeps the destination if the server-side move fails
-func TestMoveOverwrites(t *testing.T) {
+func TestMoveOverwritesPreservesDestinationOnFailure(t *testing.T) {
 	ctx := context.Background()
 	errMove := errors.New("connection lost")
 	for _, test := range []struct {
