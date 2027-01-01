@@ -237,6 +237,7 @@ func NewFilter(opt *Options) (f *Filter, err error) {
 		return nil, err
 	}
 
+	f.metaRules.ignoreCase = f.Opt.IgnoreCase
 	err = parseRules(&f.Opt.MetaRules, "metadata-", f.metaRules.Add, f.metaRules.clear)
 	if err != nil {
 		return nil, err
