@@ -137,3 +137,37 @@ func TestNewFsDefaultCredentialsContext(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, requests(), testRequest{path: "/token", userAgent: fs.GetConfig(ctx).UserAgent})
 }
+
+// TestNewFsTrailingSlash checks that NewFs only looks for an object at
+// the root when the root doesn't end in "/".
+func TestNewFsTrailingSlash(t *testing.T) {
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":404,"message":"Not Found"}}`))
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	m := configmap.Simple{
+		"anonymous": "true",
+		"endpoint":  srv.URL + "/storage/v1/",
+	}
+	for _, test := range []struct {
+		root     string
+		requests int
+	}{
+		{root: "bucket/dir", requests: 1},
+		{root: "bucket/dir/", requests: 0},
+	} {
+		t.Run(test.root, func(t *testing.T) {
+			requests = nil
+			f, err := googlecloudstorage.NewFs(ctx, "test", test.root, m)
+			require.NoError(t, err)
+			assert.Equal(t, "bucket/dir", f.Root())
+			assert.Len(t, requests, test.requests)
+		})
+	}
+}
