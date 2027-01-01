@@ -144,8 +144,8 @@ func NewFs(ctx context.Context, name string, root string, m configmap.Mapper) (f
 		SlowHash:                true,
 	}).Fill(ctx, f)
 
-	rootContainer, rootDirectory := rootSplit(f.root)
-	if rootContainer != "" && rootDirectory != "" {
+	rootContainer, _ := rootSplit(f.root)
+	if rootContainer != "" {
 		// Check to see if the (container,directory) is actually an existing file
 		oldRoot := f.root
 		newRoot, leaf := path.Split(oldRoot)
