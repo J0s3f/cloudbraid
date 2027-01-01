@@ -342,6 +342,12 @@ ignores the metadata and uses the object updated time. It can be applied to
 just one remote with a connection string such as
 `remote,override.use_server_modtime:bucket`.
 
+GCS changes the object updated time whenever any of the object's metadata
+changes. Use `--gcs-use-creation-time` to use the object creation time
+instead, which matches the `Last-Modified` time returned by the GCS S3
+compatible API. With this flag, syncs won't copy metadata-only changes
+to the destination.
+
 Note that rclone's default modify window is 1ns.
 Files uploaded by gsutil only contain timestamps with one-second precision.
 If you use rclone to sync files previously uploaded by gsutil,
