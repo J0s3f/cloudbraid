@@ -12,6 +12,7 @@ import (
 
 	"github.com/rclone/rclone/backend/union/upstream"
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/cache"
 	"github.com/rclone/rclone/fs/object"
 	"github.com/rclone/rclone/fs/operations"
 	"github.com/rclone/rclone/fstest"
@@ -374,4 +375,33 @@ func TestCreateRoot(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestFilePathKeepsAllUpstreams(t *testing.T) {
+	if *fstest.RemoteName != "" {
+		t.Skip("Skipping as -remote set")
+	}
+	ctx := context.Background()
+	dirs := MakeTestDirs(t, 2)
+	require.NoError(t, os.WriteFile(filepath.Join(dirs[0], "file"), []byte("file"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dirs[0], "first"), []byte("first"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dirs[1], "second"), []byte("second"), 0o600))
+
+	cache.Clear()
+	t.Cleanup(cache.Clear)
+	fsString := fmt.Sprintf(":union,upstreams='%s %s':file", dirs[0], dirs[1])
+	_, err := cache.Get(ctx, fsString)
+	require.ErrorIs(t, err, fs.ErrorIsFile)
+	f, err := cache.Get(ctx, ":union,upstreams='"+dirs[0]+" "+dirs[1]+"':")
+	require.NoError(t, err)
+	_, err = f.NewObject(ctx, "file")
+	require.NoError(t, err)
+
+	entries, err := f.List(ctx, "")
+	require.NoError(t, err)
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Remote()
+	}
+	assert.ElementsMatch(t, []string{"file", "first", "second"}, names)
 }
