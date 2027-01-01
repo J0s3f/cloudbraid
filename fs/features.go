@@ -42,7 +42,6 @@ type Features struct {
 	ChunkWriterDoesntSeek    bool // set if the chunk writer doesn't need to read the data more than once
 	ChunkWriterVariableSize  bool // set if the chunk writer takes chunks of a size other than ChunkWriterInfo.ChunkSize, within its MinChunkSize and MaxChunkSize
 	DoubleSlash              bool // set if backend supports double slashes in paths
-	MoveOverwrites           bool // set if Move overwrites an existing destination directly
 
 	// Purge all files in the directory specified
 	//

@@ -502,38 +502,42 @@ func (e listingEntry) hasInfo() bool {
 	return e.size >= 0 && !e.modTime.IsZero()
 }
 
+const maxHTMLTokenSize = 1024 * 1024
+
 // Parse turns HTML for a directory into entries
 // base should be the base URL to resolve any relative names from
 func parse(base *url.URL, in io.Reader) (entries []listingEntry, err error) {
-	doc, err := html.Parse(in)
-	if err != nil {
-		return nil, err
-	}
-	var (
-		walk func(*html.Node)
-		seen = make(map[string]struct{})
-	)
-	walk = func(n *html.Node) {
-		if n.Type == html.ElementNode && n.Data == "a" {
-			for _, a := range n.Attr {
-				if a.Key == "href" {
-					name, err := parseName(base, a.Val)
-					if err == nil {
-						if _, found := seen[name]; !found {
-							entries = append(entries, listingEntry{name: name, size: -1})
-							seen[name] = struct{}{}
-						}
+	seen := make(map[string]struct{})
+	tokens := html.NewTokenizer(in)
+	tokens.SetMaxBuf(maxHTMLTokenSize)
+	for {
+		tt := tokens.Next()
+		if tt == html.ErrorToken {
+			if err := tokens.Err(); err != io.EOF {
+				return nil, err
+			}
+			return entries, nil
+		}
+		if tt != html.StartTagToken && tt != html.SelfClosingTagToken {
+			continue
+		}
+		token := tokens.Token()
+		if token.Data != "a" {
+			continue
+		}
+		for _, a := range token.Attr {
+			if a.Key == "href" {
+				name, err := parseName(base, a.Val)
+				if err == nil {
+					if _, found := seen[name]; !found {
+						entries = append(entries, listingEntry{name: name, size: -1})
+						seen[name] = struct{}{}
 					}
-					break
 				}
+				break
 			}
 		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
-		}
 	}
-	walk(doc)
-	return entries, nil
 }
 
 // parseJSON turns a JSON directory listing into entries
