@@ -22,12 +22,14 @@ func TestGlobToDirGlobs(t *testing.T) {
 		{`/a//*.jpg`, []string{"/a/", "/"}},
 		{`/a///*.jpg`, []string{"/a/", "/"}},
 		{`/a/b/*.jpg`, []string{"/a/b/", "/a/", "/"}},
-		{`a/*.jpg`, []string{"a/"}},
-		{`a/b/*.jpg`, []string{"a/b/", "a/"}},
-		{`*/*/*.jpg`, []string{"*/*/", "*/"}},
-		{`a/b/`, []string{"a/b/", "a/"}},
-		{`a/b`, []string{"a/"}},
-		{`a/b/*.{jpg,png,gif}`, []string{"a/b/", "a/"}},
+		{`a/*.jpg`, []string{"/**"}},
+		{`a/b/*.jpg`, []string{"/**"}},
+		{`*/*/*.jpg`, []string{"/**"}},
+		{`a/b/`, []string{"/**"}},
+		{`a/b`, []string{"/**"}},
+		{`a/b/*.{jpg,png,gif}`, []string{"/**"}},
+		{`dir/**`, []string{"/**"}},
+		{`{a,c}/**`, []string{"/**"}},
 		{`/a/{jpg,png,gif}/*.{jpg,png,gif}`, []string{"/a/{jpg,png,gif}/", "/a/", "/"}},
 		{`a/{b,{c,d}}/*.jpg`, []string{"/**"}},
 		{`a/{b\/c,d}/e`, []string{"/**"}},
@@ -37,13 +39,14 @@ func TestGlobToDirGlobs(t *testing.T) {
 		{`/ssh/{config,vault/keys/**}`, []string{"/ssh/", "/", "/ssh/vault/keys/**/", "/ssh/vault/keys/", "/ssh/vault/"}},
 		{`/a/{{.*}}/d/`, []string{"/**"}},
 		{`**`, []string{"**/"}},
-		{`a**`, []string{"a**/"}},
-		{`a**b`, []string{"a**/"}},
-		{`a**b**c**d`, []string{"a**b**c**/", "a**b**/", "a**/"}},
-		{`a**b/c**d`, []string{"a**b/c**/", "a**b/", "a**/"}},
+		{`**/a`, []string{"**/"}},
+		{`a**`, []string{"/**"}},
+		{`a**b`, []string{"/**"}},
+		{`a**b**c**d`, []string{"/**"}},
+		{`a**b/c**d`, []string{"/**"}},
 		{`/A/a**b/B/c**d/C/`, []string{"/A/a**b/B/c**d/C/", "/A/a**b/B/c**d/", "/A/a**b/B/c**/", "/A/a**b/B/", "/A/a**b/", "/A/a**/", "/A/", "/"}},
 		{`/var/spool/**/ncw`, []string{"/var/spool/**/", "/var/spool/", "/var/", "/"}},
-		{`var/spool/**/ncw/`, []string{"var/spool/**/ncw/", "var/spool/**/", "var/spool/", "var/"}},
+		{`var/spool/**/ncw/`, []string{"/**"}},
 		{"/file1.jpg", []string{`/`}},
 		{"/file2.png", []string{`/`}},
 		{"/*.jpg", []string{`/`}},
@@ -65,7 +68,8 @@ func TestGlobToDirGlobsExpansionLimit(t *testing.T) {
 	// 6 path brace groups expand to exactly maxPathBraceGlobs globs
 	glob := strings.Repeat(`{a,b/}`, 6) + `c`
 	assert.Len(t, expandPathBraceGlobs(glob), maxPathBraceGlobs)
-	assert.NotEqual(t, []string{"/**"}, globToDirGlobs(glob))
+	// Unrooted multi-segment globs look in all directories regardless (PR 10854)
+	assert.Equal(t, []string{"/**"}, globToDirGlobs(glob))
 
 	// Any more and we fall back to looking in all directories
 	for _, n := range []int{7, 20, 100} {
