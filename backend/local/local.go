@@ -995,7 +995,19 @@ func (f *Fs) canonicalPath(remote string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(localPath)
+	localPath, err = filepath.EvalSymlinks(localPath)
+	if err != nil {
+		return "", err
+	}
+	// EvalSymlinks may return a UNC long-path form on Windows for one
+	// side and a plain path for the other; normalize so equal paths
+	// compare equal.
+	if strings.HasPrefix(localPath, `\\?\UNC\`) {
+		localPath = `\\` + localPath[len(`\\?\UNC\`):]
+	} else {
+		localPath = strings.TrimPrefix(localPath, `\\?\`)
+	}
+	return filepath.Clean(localPath), nil
 }
 
 // Put the Object to the local filesystem
