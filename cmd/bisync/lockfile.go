@@ -165,7 +165,17 @@ func (b *bisyncRun) renewLockFile() {
 func (b *bisyncRun) lockFileIsExpired() bool {
 	if b.lockFile != "" && bilib.FileExists(b.lockFile) {
 		rdf, err := os.Open(b.lockFile)
-		b.handleErr(b.lockFile, "error reading lock file", err, true, true)
+		if err != nil {
+			b.handleErr(b.lockFile, "error reading lock file", err, true, true)
+			if b.opt.MaxLock < basicallyforever {
+				fs.Infof(b.lockFile, Color(terminal.YellowFg, "Lock file is unreadable (open error: %v) and --max-lock is set. Treating as expired."), err)
+				markFailed(b.listing1)
+				markFailed(b.listing2)
+				return true
+			}
+			fs.Errorf(b.lockFile, Color(terminal.RedFg, "Lock file exists, but contents are unreadable. (open error: %v)"), err)
+			return false
+		}
 		dec := json.NewDecoder(rdf)
 		var decodeErr error
 		for {
