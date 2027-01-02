@@ -188,7 +188,7 @@ func TestNewServerError(t *testing.T) {
 // carry on working when the auth proxy drops their VFS from its cache,
 // as it does when a transfer takes longer than the cache expiry time.
 func TestAuthProxyTransferOutlivesCache(t *testing.T) {
-	const addr = "127.0.0.1:" + testPORT
+	const addr = "127.0.0.1:51781"
 	root := t.TempDir()
 	contents := random.String(32 * 1024 * 1024)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "download.bin"), []byte(contents), 0666))
@@ -279,7 +279,7 @@ func TestAuthProxyTransferOutlivesCache(t *testing.T) {
 // TestUploadOffset checks APPE appends to an existing file and REST
 // before STOR writes from the restart offset.
 func TestUploadOffset(t *testing.T) {
-	const addr = "127.0.0.1:" + testPORT
+	const addr = "127.0.0.1:51782"
 	root := t.TempDir()
 	f, err := fs.NewFs(context.Background(), root)
 	require.NoError(t, err)
