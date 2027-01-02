@@ -763,7 +763,7 @@ func Run(t *testing.T, opt *Opt) {
 			skipIfNotOk(t)
 			objs, dirs, err := walk.GetAll(ctx, f, "", true, 1)
 			if !f.Features().CanHaveEmptyDirectories {
-				if err != fs.ErrorDirNotFound {
+				if !errors.Is(err, fs.ErrorDirNotFound) {
 					require.NoError(t, err)
 				}
 			} else {
@@ -785,12 +785,12 @@ func Run(t *testing.T, opt *Opt) {
 			skipIfNotOk(t)
 			objs, dirs, err := walk.GetAll(ctx, f, "does not exist", true, 1)
 			if !f.Features().CanHaveEmptyDirectories {
-				if err != fs.ErrorDirNotFound {
+				if !errors.Is(err, fs.ErrorDirNotFound) {
 					assert.NoError(t, err)
 					assert.Equal(t, 0, len(objs)+len(dirs))
 				}
 			} else {
-				assert.Equal(t, fs.ErrorDirNotFound, err)
+				assert.ErrorIs(t, err, fs.ErrorDirNotFound)
 			}
 		}
 		t.Run("FsListDirNotFound", TestFsListDirNotFound)
@@ -870,11 +870,11 @@ func Run(t *testing.T, opt *Opt) {
 			// Object in an existing directory
 			o, err := f.NewObject(ctx, "potato")
 			assert.Nil(t, o)
-			assert.Equal(t, fs.ErrorObjectNotFound, err)
+			assert.ErrorIs(t, err, fs.ErrorObjectNotFound)
 			// Now try an object in a nonexistent directory
 			o, err = f.NewObject(ctx, "directory/not/found/potato")
 			assert.Nil(t, o)
-			assert.Equal(t, fs.ErrorObjectNotFound, err)
+			assert.ErrorIs(t, err, fs.ErrorObjectNotFound)
 		})
 
 		// TestFsPutError tests uploading a file where there is an error
@@ -909,7 +909,7 @@ func Run(t *testing.T, opt *Opt) {
 					return fserrors.RetryErrorf("object is present")
 				}
 				assert.Nil(t, obj)
-				assert.Equal(t, fs.ErrorObjectNotFound, err)
+				assert.ErrorIs(t, err, fs.ErrorObjectNotFound)
 				return nil
 			})
 		})
@@ -3272,7 +3272,7 @@ func Run(t *testing.T, opt *Opt) {
 			firstSlashIndex := strings.IndexRune(deepRemoteName, '/')
 			firstDir := deepRemoteName[colonIndex+1 : firstSlashIndex]
 			_, err = deepRemote.NewObject(ctx, firstDir)
-			require.Equal(t, fs.ErrorObjectNotFound, err)
+			require.ErrorIs(t, err, fs.ErrorObjectNotFound)
 			// If err is not fs.ErrorObjectNotFound, it means the backend is
 			// somehow confused about root and absolute root.
 		})
