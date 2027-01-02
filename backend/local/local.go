@@ -2134,7 +2134,15 @@ func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, op
 		w = io.MultiWriter(w, hasher)
 	}
 
-	_, err = io.Copy(w, in)
+	n, err := io.Copy(w, in)
+	if err == nil && !o.translatedLink {
+		// If the source supplied fewer bytes than declared, a
+		// preallocate-to-size (eg darwin Truncate) may have extended
+		// the file with zeros; cut it back to what was written.
+		if file, ok := out.(*os.File); ok && n != src.Size() {
+			_ = file.Truncate(n)
+		}
+	}
 	closeErr := out.Close()
 	if err == nil {
 		err = closeErr
