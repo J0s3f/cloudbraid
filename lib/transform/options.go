@@ -72,7 +72,7 @@ func getOptions(ctx context.Context) (opt []transform, err error) {
 	for _, transform := range ci.NameTransform {
 		t, err := parse(transform)
 		if err != nil {
-			return opt, err
+			return nil, err
 		}
 		opt = append(opt, t)
 	}
@@ -130,7 +130,7 @@ func (t *transform) parseKeyVal(s string) (err error) {
 		}
 		return nil
 	}
-	split := strings.Split(s, "=")
+	split := strings.SplitN(s, "=", 2)
 	if len(split) != 2 {
 		return errors.New("too many values")
 	}

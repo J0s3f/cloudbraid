@@ -25,9 +25,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -41,6 +43,7 @@ import (
 	"github.com/rclone/rclone/fs/fserrors"
 	"github.com/rclone/rclone/fs/fspath"
 	"github.com/rclone/rclone/fs/hash"
+	fslog "github.com/rclone/rclone/fs/log"
 	"github.com/rclone/rclone/fs/object"
 	"github.com/rclone/rclone/fs/operations"
 	"github.com/rclone/rclone/fstest"
@@ -959,14 +962,14 @@ func TestCopyURL(t *testing.T) {
 
 	// check when reading from regular HTTP server
 	status := 0
-	nameHeader := false
 	headerFilename := "headerfilename.txt"
+	contentDisposition := ""
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if status != 0 {
 			http.Error(w, "an error occurred", status)
 		}
-		if nameHeader {
-			w.Header().Set("Content-Disposition", `attachment; filename="folder\`+headerFilename+`"`)
+		if contentDisposition != "" {
+			w.Header().Set("Content-Disposition", contentDisposition)
 		}
 		_, err := w.Write([]byte(contents))
 		assert.NoError(t, err)
@@ -993,7 +996,7 @@ func TestCopyURL(t *testing.T) {
 	assert.Equal(t, urlFileName, o.Remote())
 
 	// Check header file naming
-	nameHeader = true
+	contentDisposition = `attachment; filename="folder\` + headerFilename + `"`
 	o, err = operations.CopyURL(ctx, r.Fremote, "", ts.URL, true, true, false)
 	require.NoError(t, err)
 	assert.Equal(t, int64(len(contents)), o.Size())
@@ -1004,9 +1007,18 @@ func TestCopyURL(t *testing.T) {
 	require.Error(t, err)
 
 	// Check header file naming without header set
-	nameHeader = false
+	contentDisposition = ""
 	_, err = operations.CopyURL(ctx, r.Fremote, "file1", ts.URL, true, true, false)
 	require.Error(t, err)
+
+	// Check header file naming with a header that has no usable filename
+	for _, header := range []string{`attachment`, `attachment; filename=""`, `attachment; filename="/"`} {
+		contentDisposition = header
+		_, err = operations.CopyURL(ctx, r.Fremote, "", ts.URL, true, true, false)
+		require.Error(t, err, header)
+		assert.Contains(t, err.Error(), "filename not found in the Content-Disposition header", header)
+	}
+	contentDisposition = ""
 
 	// Check an error is returned for a 404
 	status = http.StatusNotFound
@@ -1211,6 +1223,58 @@ func TestMoveFileLoggerName(t *testing.T) {
 	assert.Equal(t, []string{file3.Path}, names)
 	r.CheckLocalItems(t)
 	r.CheckRemoteItems(t, file2, file3)
+}
+
+func TestMoveFileThroughSymlink(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		for _, viaSubdir := range []bool{false, true} {
+			for _, noCheckDest := range []bool{false, true} {
+				t.Run(fmt.Sprintf("reverse=%v,viaSubdir=%v,noCheckDest=%v", reverse, viaSubdir, noCheckDest), func(t *testing.T) {
+					ctx, ci := fs.AddConfig(context.Background())
+					ci.NoCheckDest = noCheckDest
+					tempDir := t.TempDir()
+					realDir := filepath.Join(tempDir, "real")
+					linkDir := filepath.Join(tempDir, "link")
+					require.NoError(t, os.MkdirAll(filepath.Join(realDir, "sub"), 0700))
+					require.NoError(t, os.WriteFile(filepath.Join(realDir, "sub", "file"), []byte("contents"), 0600))
+					if err := os.Symlink(realDir, linkDir); err != nil {
+						t.Skipf("Symlinks are unavailable: %v", err)
+					}
+
+					srcName, dstName := "sub/file", "sub/file"
+					if viaSubdir {
+						linkDir = filepath.Join(linkDir, "sub")
+						dstName = "file"
+					}
+					srcDir := realDir
+					if noCheckDest {
+						t.Chdir(realDir)
+						srcDir = "../real"
+					}
+					srcFs, err := fs.NewFs(ctx, srcDir)
+					require.NoError(t, err)
+					dstFs, err := fs.NewFs(ctx, linkDir)
+					require.NoError(t, err)
+					if reverse {
+						srcFs, dstFs = dstFs, srcFs
+						srcName, dstName = dstName, srcName
+					}
+					srcObj := fstest.NewObject(ctx, t, srcFs, srcName)
+					dstObj := fstest.NewObject(ctx, t, dstFs, dstName)
+					assert.True(t, operations.SameObject(srcObj, dstObj))
+
+					err = operations.MoveFile(ctx, dstFs, srcFs, dstName, srcName)
+					require.NoError(t, err)
+					dstFs.Features().Disable("Move")
+					_, err = operations.Move(ctx, dstFs, nil, dstName, srcObj)
+					require.NoError(t, err)
+					contents, err := os.ReadFile(filepath.Join(realDir, "sub", "file"))
+					require.NoError(t, err)
+					assert.Equal(t, "contents", string(contents))
+				})
+			}
+		}
+	}
 }
 
 func TestMoveFileWithIgnoreExisting(t *testing.T) {
@@ -3120,6 +3184,180 @@ func TestSetTierDryRunInteractive(t *testing.T) {
 			ci.Interactive = false
 			require.NoError(t, test.setTier("archive"))
 			assert.Equal(t, "archive", o.tier)
+		})
+	}
+}
+
+func TestSkipDestructiveDryRunOutput(t *testing.T) {
+	oldSyncPrintf := operations.SyncPrintf
+	t.Cleanup(func() { operations.SyncPrintf = oldSyncPrintf })
+	t.Cleanup(func() { fs.SetLogger(slog.Default().Handler()) })
+
+	obj := object.NewStaticObjectInfo("dnsmasq.conf", time.Now(), 27289, true, nil, nil)
+	dir := fs.NewDir("some/dir", time.Now())
+
+	for _, test := range []struct {
+		name            string
+		dryRun          bool
+		mode            fs.DryRunOutput
+		human           bool
+		jsonLog         bool
+		logLevel        fs.LogLevel
+		subject         any
+		action          string
+		wantSkip        bool
+		wantStdout      string
+		wantLogContains []string
+	}{
+		{
+			name:     "default LOG mode unchanged",
+			dryRun:   true,
+			mode:     fs.DryRunOutputLog,
+			logLevel: fs.LogLevelNotice,
+			subject:  obj,
+			action:   "copy",
+			wantSkip: true,
+			wantLogContains: []string{
+				"NOTICE: dnsmasq.conf: Skipped copy as --dry-run is set (size 26.649Ki)",
+			},
+		},
+		{
+			name:       "LIST prints compact line instead of NOTICE",
+			dryRun:     true,
+			mode:       fs.DryRunOutputList,
+			logLevel:   fs.LogLevelNotice,
+			subject:    obj,
+			action:     "copy",
+			wantSkip:   true,
+			wantStdout: "    27289 copy dnsmasq.conf\n",
+		},
+		{
+			name:       "LIST with human readable sizes",
+			dryRun:     true,
+			mode:       fs.DryRunOutputList,
+			human:      true,
+			logLevel:   fs.LogLevelNotice,
+			subject:    obj,
+			action:     "copy",
+			wantSkip:   true,
+			wantStdout: " 26.649Ki copy dnsmasq.conf\n",
+		},
+		{
+			name:       "LIST keeps details in DEBUG log",
+			dryRun:     true,
+			mode:       fs.DryRunOutputList,
+			logLevel:   fs.LogLevelDebug,
+			subject:    obj,
+			action:     "copy",
+			wantSkip:   true,
+			wantStdout: "    27289 copy dnsmasq.conf\n",
+			wantLogContains: []string{
+				"DEBUG : dnsmasq.conf: Skipped copy as --dry-run is set (size 26.649Ki)",
+			},
+		},
+		{
+			name:       "LIST sizeless directory subject uses dash size",
+			dryRun:     true,
+			mode:       fs.DryRunOutputList,
+			logLevel:   fs.LogLevelNotice,
+			subject:    dir,
+			action:     "make directory",
+			wantSkip:   true,
+			wantStdout: "        - make directory some/dir\n",
+		},
+		{
+			name:     "NONE prints and logs nothing at NOTICE",
+			dryRun:   true,
+			mode:     fs.DryRunOutputNone,
+			logLevel: fs.LogLevelNotice,
+			subject:  obj,
+			action:   "copy",
+			wantSkip: true,
+		},
+		{
+			name:     "NONE keeps details in DEBUG log",
+			dryRun:   true,
+			mode:     fs.DryRunOutputNone,
+			logLevel: fs.LogLevelDebug,
+			subject:  obj,
+			action:   "delete",
+			wantSkip: true,
+			wantLogContains: []string{
+				"DEBUG : dnsmasq.conf: Skipped delete as --dry-run is set (size 26.649Ki)",
+			},
+		},
+		{
+			name:       "LIST DEBUG JSON log keeps structured fields",
+			dryRun:     true,
+			mode:       fs.DryRunOutputList,
+			jsonLog:    true,
+			logLevel:   fs.LogLevelDebug,
+			subject:    obj,
+			action:     "copy",
+			wantSkip:   true,
+			wantStdout: "    27289 copy dnsmasq.conf\n",
+			wantLogContains: []string{
+				`"level":"debug"`,
+				`"msg":"Skipped copy as --dry-run is set (size 26.649Ki)"`,
+				`"skipped":"copy"`,
+				`"size":27289`,
+				`"object":"dnsmasq.conf"`,
+			},
+		},
+		{
+			name:       "LIST non stringer subject prints type not fields",
+			dryRun:     true,
+			mode:       fs.DryRunOutputList,
+			logLevel:   fs.LogLevelNotice,
+			subject:    struct{ password string }{password: "secret"},
+			action:     "copy",
+			wantSkip:   true,
+			wantStdout: "        - copy struct { password string }\n",
+		},
+		{
+			name:     "LIST does nothing when not dry run",
+			dryRun:   false,
+			mode:     fs.DryRunOutputList,
+			logLevel: fs.LogLevelNotice,
+			subject:  obj,
+			action:   "copy",
+			wantSkip: false,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, ci := fs.AddConfig(context.Background())
+			ci.DryRun = test.dryRun
+			ci.DryRunOutput = test.mode
+			ci.HumanReadable = test.human
+			ci.LogLevel = test.logLevel
+
+			var outBuf, logBuf bytes.Buffer
+			operations.SyncPrintf = func(format string, a ...any) {
+				fmt.Fprintf(&outBuf, format, a...)
+			}
+			defer func() { operations.SyncPrintf = oldSyncPrintf }()
+			if test.jsonLog {
+				// logFormatJSON is 1 << 8
+				fs.SetLogger(fslog.NewOutputHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}, 1<<8))
+			} else {
+				fs.SetLogger(fslog.NewOutputHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}, 0))
+			}
+
+			skip := operations.SkipDestructive(ctx, test.subject, test.action)
+			assert.Equal(t, test.wantSkip, skip)
+			assert.Equal(t, test.wantStdout, outBuf.String())
+
+			logs := logBuf.String()
+			if len(test.wantLogContains) == 0 {
+				assert.Empty(t, logs)
+			} else {
+				for _, want := range test.wantLogContains {
+					assert.Contains(t, logs, want)
+				}
+				if test.mode != fs.DryRunOutputLog {
+					assert.NotContains(t, logs, "NOTICE")
+				}
+			}
 		})
 	}
 }

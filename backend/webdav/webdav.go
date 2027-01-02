@@ -21,6 +21,7 @@ import (
 	"path"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -309,18 +310,6 @@ func (f *Fs) Features() *fs.Features {
 	return f.features
 }
 
-// retryErrorCodes is a slice of error codes that we will retry
-var retryErrorCodes = []int{
-	423, // Locked
-	425, // Too Early
-	429, // Too Many Requests.
-	500, // Internal Server Error
-	502, // Bad Gateway
-	503, // Service Unavailable
-	504, // Gateway Timeout
-	509, // Bandwidth Limit Exceeded
-}
-
 // shouldRetry returns a boolean as to whether this resp and err
 // deserve to be retried.  It returns the err as a convenience
 func (f *Fs) shouldRetry(ctx context.Context, resp *http.Response, err error) (bool, error) {
@@ -336,7 +325,7 @@ func (f *Fs) shouldRetry(ctx context.Context, resp *http.Response, err error) (b
 		}
 		return true, err
 	}
-	return fserrors.ShouldRetry(err) || fserrors.ShouldRetryHTTP(resp, retryErrorCodes), err
+	return fserrors.ShouldRetry(err) || fserrors.ShouldRetryHTTP(resp, api.RetryErrorCodes), err
 }
 
 // safeRoundTripper is a wrapper for http.RoundTripper that serializes
@@ -807,15 +796,19 @@ func (f *Fs) setQuirks(ctx context.Context, vendor string) error {
 			return err
 		}
 
-		odrvcookie.NewRenew(12*time.Hour, func() {
+		// The renewer must not refer to f, so that f can be
+		// garbage collected, which stops the renewer
+		srv := f.srv
+		renew := odrvcookie.NewRenew(12*time.Hour, func() {
 			spCookies, err := spCk.Cookies(ctx)
 			if err != nil {
 				fs.Errorf(nil, "could not renew cookies: %s", err.Error())
 				return
 			}
-			f.srv.SetCookie(&spCookies.FedAuth, &spCookies.RtFa)
+			srv.SetCookie(&spCookies.FedAuth, &spCookies.RtFa)
 			fs.Debugf(spCookies, "successfully renewed sharepoint cookies")
 		})
+		runtime.AddCleanup(f, (*odrvcookie.CookieRenew).Stop, renew)
 
 		f.srv.SetCookie(&spCookies.FedAuth, &spCookies.RtFa)
 
@@ -991,8 +984,7 @@ func (f *Fs) listAll(ctx context.Context, dir string, directoriesOnly bool, file
 
 		// Check OK
 		if !item.Props.StatusOK() {
-			fs.Debugf(remote, "Ignoring item with bad status %q", item.Props.Status)
-			continue
+			return found, fmt.Errorf("couldn't list item %q: bad status %s", remote, strings.Join(item.Props.Status, ", "))
 		}
 
 		if isDir {
@@ -1251,20 +1243,45 @@ func (f *Fs) purgeCheck(ctx context.Context, dir string, check bool) error {
 		}
 	}
 	opts := rest.Opts{
-		Method:     "DELETE",
-		Path:       f.dirPath(dir),
-		NoResponse: true,
+		Method: "DELETE",
+		Path:   f.dirPath(dir),
 	}
 	var resp *http.Response
 	var err error
 	err = f.pacer.Call(func() (bool, error) {
-		resp, err = f.srv.CallXML(ctx, &opts, nil, nil)
+		resp, err = f.srv.Call(ctx, &opts)
 		return f.shouldRetry(ctx, resp, err)
 	})
 	if err != nil {
 		return fmt.Errorf("rmdir failed: %w", err)
 	}
-	// FIXME parse Multistatus response
+	if resp.StatusCode != http.StatusMultiStatus {
+		_ = resp.Body.Close()
+		return nil
+	}
+	var result struct {
+		Responses []struct {
+			Href   string `xml:"href"`
+			Status string `xml:"status"`
+		} `xml:"response"`
+	}
+	err = rest.DecodeXML(resp, &result)
+	if err != nil && err != io.EOF {
+		return fmt.Errorf("rmdir failed: %w", err)
+	}
+	var failed []string
+	for _, item := range result.Responses {
+		if item.Status == "" {
+			continue
+		}
+		status := api.Prop{Status: []string{item.Status}}
+		if !status.StatusOK() {
+			failed = append(failed, fmt.Sprintf("%s: %s", item.Href, item.Status))
+		}
+	}
+	if len(failed) != 0 {
+		return fmt.Errorf("rmdir failed: %s", strings.Join(failed, ", "))
+	}
 	return nil
 }
 
@@ -1297,6 +1314,10 @@ func (f *Fs) copyOrMove(ctx context.Context, src fs.Object, remote string, metho
 			return nil, fs.ErrorCantCopy
 		}
 		return nil, fs.ErrorCantMove
+	}
+	// Some WebDAV servers replace collections when Overwrite is T.
+	if _, err := f.NewObject(ctx, remote); errors.Is(err, fs.ErrorIsDir) {
+		return nil, fs.ErrorIsDir
 	}
 	srcFs := srcObj.fs
 	dstPath := f.filePath(remote)
@@ -1906,6 +1927,10 @@ func (o *Object) updateSimple(ctx context.Context, body io.Reader, getBody func(
 	}
 	err = o.fs.pacer.CallNoRetry(func() (bool, error) {
 		resp, err = o.fs.srv.Call(ctx, &opts)
+		if err != nil && resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			fs.Debugf(o, "Ignoring error draining successful PUT response: %v", err)
+			err = nil
+		}
 		return o.fs.shouldRetry(ctx, resp, err)
 	})
 	if err != nil {
@@ -1917,8 +1942,11 @@ func (o *Object) updateSimple(ctx context.Context, body io.Reader, getBody func(
 		time.Sleep(1 * time.Second)
 		// Remove failed upload, unless it was replacing a file which
 		// the server still has untouched, as deleting that would lose it.
+		// A failed PUT against a collection must not delete the collection.
 		if !o.unchangedOnServer(ctx) {
-			_ = o.Remove(ctx)
+			if _, checkErr := o.fs.NewObject(ctx, o.remote); !errors.Is(checkErr, fs.ErrorIsDir) {
+				_ = o.Remove(ctx)
+			}
 		}
 		return err
 	}

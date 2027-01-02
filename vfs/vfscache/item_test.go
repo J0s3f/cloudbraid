@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -308,6 +309,54 @@ func TestItemWriteAtExisting(t *testing.T) {
 	require.NoError(t, item.Close(nil))
 
 	checkObject(t, r, "existing", contents[:10]+"HELLO"+contents[15:95]+"THEND"+zeroes[:20]+"THEVERYEND")
+}
+
+// TestItemWriteAtDuringDownload overwrites an existing object in place while
+// the downloader fetches it for a reader. No old data may stay in the file.
+func TestItemWriteAtDuringDownload(t *testing.T) {
+	const (
+		blockSize = 64 * 1024
+		blocks    = 32
+	)
+	r, c := newItemTestCache(t)
+	_, obj, item := newFileLength(t, r, c, "existing", blocks*blockSize)
+	require.NoError(t, item.Open(obj)) // writer
+	require.NoError(t, item.Open(obj)) // reader
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 32*1024)
+		for off := int64(0); off < blocks*blockSize; off += int64(len(buf)) {
+			_, err := item.ReadAt(buf, off)
+			assert.NoError(t, err)
+		}
+	}()
+	want := bytes.Repeat([]byte{0xa5}, blocks*blockSize)
+	for off := 0; off < len(want); off += blockSize {
+		_, err := item.WriteAt(want[off:off+blockSize], int64(off))
+		require.NoError(t, err)
+	}
+	<-done
+	require.NoError(t, item.Close(nil))
+	require.NoError(t, item.Close(nil))
+
+	o, err := r.Fremote.NewObject(context.Background(), "existing")
+	require.NoError(t, err)
+	in, err := o.Open(context.Background())
+	require.NoError(t, err)
+	defer func() { _ = in.Close() }()
+	var got bytes.Buffer
+	_, err = got.ReadFrom(in)
+	require.NoError(t, err)
+	stale := 0
+	for _, b := range got.Bytes() {
+		if b != 0xa5 {
+			stale++
+		}
+	}
+	assert.Equal(t, len(want), got.Len())
+	assert.Zero(t, stale, "bytes of old data in the uploaded file")
 }
 
 func TestItemLoadMeta(t *testing.T) {
@@ -1476,4 +1525,101 @@ func TestItemRenameDuringStore(t *testing.T) {
 	dirty := item.info.Dirty
 	item.mu.Unlock()
 	assert.False(t, dirty)
+}
+
+type countingNewObjectFs struct {
+	fs.Fs
+	calls atomic.Int64
+}
+
+func (f *countingNewObjectFs) NewObject(ctx context.Context, remote string) (fs.Object, error) {
+	f.calls.Add(1)
+	return f.Fs.NewObject(ctx, remote)
+}
+
+func newCountingItemTestCache(t *testing.T) (r *fstest.Run, c *Cache, counting *countingNewObjectFs) {
+	r = fstest.NewRun(t)
+	counting = &countingNewObjectFs{Fs: r.Fremote}
+
+	opt := vfscommon.Opt
+	opt.CachePollInterval = 0
+	opt.WriteBack = 0
+	opt.HandleCaching = 0
+
+	ctx, cancel := context.WithCancel(context.Background())
+	avInfos = nil
+	c, err := New(ctx, counting, &opt, addVirtual, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		err := c.CleanUp()
+		require.NoError(t, err)
+		assertPathNotExist(t, c.root)
+		cancel()
+	})
+	return r, c, counting
+}
+
+func TestItemReloadCompleteNoLookup(t *testing.T) {
+	r, c, counting := newCountingItemTestCache(t)
+
+	_, obj, item := newFile(t, r, c, "complete")
+	require.NoError(t, item.Open(obj))
+
+	newContents := random.String(100)
+	n, err := item.WriteAt([]byte(newContents), 0)
+	require.NoError(t, err)
+	assert.Equal(t, 100, n)
+	assert.True(t, item.IsDirty())
+
+	item.mu.Lock()
+	require.NoError(t, item.fd.Close())
+	item.fd = nil
+	item.mu.Unlock()
+
+	c.mu.Lock()
+	delete(c.item, item.name)
+	c.mu.Unlock()
+
+	counting.calls.Store(0)
+
+	item2, _ := c.get("complete")
+	require.NoError(t, item2.reload(context.Background()))
+	assert.Equal(t, int64(0), counting.calls.Load())
+	assert.False(t, item2.IsDirty())
+
+	checkObject(t, r, "complete", newContents)
+}
+
+func TestItemReloadCompleteRemoteResizedNoLookup(t *testing.T) {
+	r, c, counting := newCountingItemTestCache(t)
+
+	_, obj, item := newFile(t, r, c, "complete-resized")
+	require.NoError(t, item.Open(obj))
+
+	newContents := random.String(100)
+	n, err := item.WriteAt([]byte(newContents), 0)
+	require.NoError(t, err)
+	assert.Equal(t, 100, n)
+	assert.True(t, item.IsDirty())
+
+	item.mu.Lock()
+	require.NoError(t, item.fd.Close())
+	item.fd = nil
+	item.mu.Unlock()
+
+	c.mu.Lock()
+	delete(c.item, item.name)
+	c.mu.Unlock()
+
+	// Resize the remote object while local edits are pending writeback.
+	r.WriteObject(context.Background(), "complete-resized", random.String(10), time.Now().Add(time.Minute))
+
+	counting.calls.Store(0)
+
+	item2, _ := c.get("complete-resized")
+	require.NoError(t, item2.reload(context.Background()))
+	assert.Equal(t, int64(0), counting.calls.Load())
+	assert.False(t, item2.IsDirty())
+
+	checkObject(t, r, "complete-resized", newContents)
 }

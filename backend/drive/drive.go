@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -52,6 +53,7 @@ import (
 	drive_v2 "google.golang.org/api/drive/v2"
 	drive "google.golang.org/api/drive/v3"
 	"google.golang.org/api/googleapi"
+	"google.golang.org/api/impersonate"
 	"google.golang.org/api/option"
 )
 
@@ -356,7 +358,7 @@ a non root folder as its starting point.
 			Sensitive: true,
 		}, {
 			Name:    "service_account_file",
-			Help:    "Service Account Credentials JSON file path.\n\nLeave blank normally.\nNeeded only if you want use SA instead of interactive login." + env.ShellExpandHelp,
+			Help:    "Service Account Credentials JSON file path.\n\nLeave blank normally.\nNeeded only if you want use SA instead of interactive login.\n\nIf the file has no private_key, the token is signed by the IAM\nCredentials API using Application Default Credentials. This needs\n--drive-impersonate (keyless domain-wide delegation)." + env.ShellExpandHelp,
 			Written: true,
 			IsPath:  true,
 		}, {
@@ -559,6 +561,10 @@ as malware or spam and cannot be downloaded" with the error code
 "cannotDownloadAbusiveFile" then supply this flag to rclone to
 indicate you acknowledge the risks of downloading the file and rclone
 will download it anyway.
+
+With this flag set rclone sends acknowledgeAbuse=true on every download.
+Google otherwise holds each download of an executable for ~30s to scan it
+for malware on every request, so this also makes those downloads fast.
 
 Note that if you are using service account it will need Manager
 permission (not Content Manager) to for this flag to work. If the SA
@@ -987,6 +993,9 @@ func (f *Fs) shouldRetry(ctx context.Context, err error) (bool, error) {
 			} else if f.opt.StopOnUploadLimit && (reason == "quotaExceeded" || reason == "storageQuotaExceeded") {
 				fs.Errorf(f, "Received upload limit error: %v", err)
 				return false, fserrors.FatalError(err)
+			} else if reason == "storageQuotaExceeded" {
+				fs.Errorf(f, "Google Drive storage quota exceeded: %v", err)
+				return false, fserrors.NoRetryError(err)
 			} else if f.opt.StopOnUploadLimit && reason == "teamDriveFileLimitExceeded" {
 				fs.Errorf(f, "Received Shared Drive file limit error: %v", err)
 				return false, fserrors.FatalError(err)
@@ -1387,6 +1396,31 @@ func getClient(ctx context.Context, opt *Options) *http.Client {
 
 func getServiceAccountClient(ctx context.Context, opt *Options, credentialsData []byte) (*http.Client, error) {
 	scopes := driveScopes(opt.Scope)
+	// Keyless domain-wide delegation: a service account file with no
+	// private_key has its JWT signed by the IAM Credentials API, with
+	// Application Default Credentials as the caller. The caller needs
+	// roles/iam.serviceAccountTokenCreator on the service account.
+	var descriptor struct {
+		Type        string `json:"type"`
+		ClientEmail string `json:"client_email"`
+		PrivateKey  string `json:"private_key"`
+	}
+	if err := json.Unmarshal(credentialsData, &descriptor); err == nil &&
+		descriptor.Type == "service_account" && descriptor.ClientEmail != "" && descriptor.PrivateKey == "" {
+		if opt.Impersonate == "" {
+			return nil, errors.New("service account file has no private_key: keyless credentials need --drive-impersonate")
+		}
+		ctxWithSpecialClient := oauthutil.Context(ctx, getClient(ctx, opt))
+		ts, err := impersonate.CredentialsTokenSource(ctxWithSpecialClient, impersonate.CredentialsConfig{
+			TargetPrincipal: descriptor.ClientEmail,
+			Scopes:          scopes,
+			Subject:         opt.Impersonate,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("error creating keyless token source: %w", err)
+		}
+		return oauth2.NewClient(ctxWithSpecialClient, ts), nil
+	}
 	conf, err := google.JWTConfigFromJSON(credentialsData, scopes...)
 	if err != nil {
 		return nil, fmt.Errorf("error processing credentials: %w", err)
@@ -1571,7 +1605,7 @@ func NewFs(ctx context.Context, name, path string, m configmap.Mapper) (fs.Fs, e
 		fs.Debugf(f, "'root_folder_id = %s' - save this in the config to speed up startup", rootID)
 	}
 
-	f.dirCache = dircache.New(f.root, f.rootFolderID, f)
+	f.dirCache = dircache.NewWithAliases(f.root, f.rootFolderID, f)
 
 	// If resource key is set then cache it for the root folder id
 	if f.opt.ResourceKey != "" {
@@ -1601,7 +1635,7 @@ func NewFs(ctx context.Context, name, path string, m configmap.Mapper) (fs.Fs, e
 		// Assume it is a file
 		newRoot, remote := dircache.SplitPath(f.root)
 		tempF := *f
-		tempF.dirCache = dircache.New(newRoot, f.rootFolderID, &tempF)
+		tempF.dirCache = dircache.NewWithAliases(newRoot, f.rootFolderID, &tempF)
 		tempF.root = newRoot
 		// Make new Fs which is the parent
 		err = tempF.dirCache.FindRoot(ctx, false)
@@ -3485,7 +3519,7 @@ func (f *Fs) changeNotifyRunner(ctx context.Context, notifyFunc func(string, fs.
 			return f.shouldRetry(ctx, err)
 		})
 		if err != nil {
-			return
+			return pageToken, err
 		}
 
 		type entryType struct {
@@ -3550,7 +3584,7 @@ func (f *Fs) changeNotifyRunner(ctx context.Context, notifyFunc func(string, fs.
 		case changeList.NextPageToken != "":
 			pageToken = changeList.NextPageToken
 		default:
-			return
+			return pageToken, nil
 		}
 	}
 }
@@ -4599,19 +4633,29 @@ func isGoogleError(err error, what string) bool {
 	return false
 }
 
+// withAcknowledgeAbuse adds the acknowledgeAbuse=true query parameter to url
+func withAcknowledgeAbuse(url string) string {
+	if strings.ContainsRune(url, '?') {
+		url += "&"
+	} else {
+		url += "?"
+	}
+	return url + "acknowledgeAbuse=true"
+}
+
 // open a url for reading
 func (o *baseObject) open(ctx context.Context, url string, options ...fs.OpenOption) (in io.ReadCloser, err error) {
+	if o.fs.opt.AcknowledgeAbuse {
+		// Send it up front: Google otherwise holds every download of an
+		// executable for ~30s to scan it for malware on each request.
+		url = withAcknowledgeAbuse(url)
+	}
 	_, res, err := o.httpResponse(ctx, url, "GET", options)
 	if err != nil {
 		if isGoogleError(err, "cannotDownloadAbusiveFile") {
 			if o.fs.opt.AcknowledgeAbuse {
 				// Retry acknowledging abuse
-				if strings.ContainsRune(url, '?') {
-					url += "&"
-				} else {
-					url += "?"
-				}
-				url += "acknowledgeAbuse=true"
+				url = withAcknowledgeAbuse(url)
 				_, res, err = o.httpResponse(ctx, url, "GET", options)
 			} else {
 				err = fmt.Errorf("use the --drive-acknowledge-abuse flag to download this file: %w", err)

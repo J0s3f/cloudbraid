@@ -14,6 +14,7 @@ type Options struct {
 	SearchPolicy            string          `config:"search_policy"`
 	CacheTime               int             `config:"cache_time"`
 	MinFreeSpace            fs.SizeSuffix   `config:"min_free_space"`
+	HealWrites              bool            `config:"heal_writes"`
 	UsageByListing          bool            `config:"usage_by_listing"`
 	UsageByListingCacheTime fs.Duration     `config:"usage_by_listing_cache_time"`
 }

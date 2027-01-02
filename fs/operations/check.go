@@ -42,6 +42,7 @@ type CheckOpt struct {
 	Fdst, Fsrc   fs.Fs     // fses to check
 	Check        checkFn   // function to use for checking
 	OneWay       bool      // one way only?
+	ReportDirs   bool      // report dir differences in addition to files
 	Combined     io.Writer // a file with file names with leading sigils
 	MissingOnSrc io.Writer // files only in the destination
 	MissingOnDst io.Writer // files only in the source
@@ -61,6 +62,8 @@ type checkMarch struct {
 	noHashes        atomic.Int32
 	srcFilesMissing atomic.Int32
 	dstFilesMissing atomic.Int32
+	srcDirsMissing  atomic.Int32
+	dstDirsMissing  atomic.Int32
 	matches         atomic.Int32
 	opt             CheckOpt
 }
@@ -97,6 +100,13 @@ func (c *checkMarch) DstOnly(dst fs.DirEntry) (recurse bool) {
 		if c.opt.OneWay {
 			return false
 		}
+		if c.opt.ReportDirs {
+			err := fmt.Errorf("directory not in %v", c.opt.Fsrc)
+			fs.Errorf(dst, "%v", err)
+			_ = fs.CountError(c.ctx, err)
+			c.differences.Add(1)
+			c.srcDirsMissing.Add(1)
+		}
 		return true
 	default:
 		panic("Bad object in DirEntries")
@@ -116,6 +126,13 @@ func (c *checkMarch) SrcOnly(src fs.DirEntry) (recurse bool) {
 		c.report(src, c.opt.MissingOnDst, '+')
 	case fs.Directory:
 		// Do the same thing to the entire contents of the directory
+		if c.opt.ReportDirs {
+			err := fmt.Errorf("directory not in %v", c.opt.Fdst)
+			fs.Errorf(src, "%v", err)
+			_ = fs.CountError(c.ctx, err)
+			c.differences.Add(1)
+			c.dstDirsMissing.Add(1)
+		}
 		return true
 	default:
 		panic("Bad object in DirEntries")
@@ -189,8 +206,11 @@ func (c *checkMarch) Match(ctx context.Context, dst, src fs.DirEntry) (recurse b
 		}
 	case fs.Directory:
 		// Do the same thing to the entire contents of the directory
-		_, ok := dst.(fs.Directory)
+		dstX, ok := dst.(fs.Directory)
 		if ok {
+			if c.opt.ReportDirs {
+				fs.Debugf(dstX, "OK (no hash to check for directories)")
+			}
 			return true
 		}
 		err := fmt.Errorf("is file on %v but directory on %v", c.opt.Fdst, c.opt.Fsrc)
@@ -251,6 +271,14 @@ func (c *checkMarch) reportResults(ctx context.Context, err error) error {
 			entity = "hashes"
 		}
 		fs.LogfCtx(ctx, c.opt.Fsrc, "%d %s missing", c.srcFilesMissing.Load(), entity)
+	}
+	if c.opt.ReportDirs {
+		if c.dstDirsMissing.Load() > 0 {
+			fs.Logf(c.opt.Fdst, "%d directories missing", c.dstDirsMissing.Load())
+		}
+		if c.srcDirsMissing.Load() > 0 {
+			fs.Logf(c.opt.Fsrc, "%d directories missing", c.srcDirsMissing.Load())
+		}
 	}
 
 	fs.LogfCtx(ctx, c.opt.Fdst, "%d differences found", c.differences.Load())
@@ -357,7 +385,7 @@ func checkIdenticalDownload(ctx context.Context, src, dst fs.Object) (equal bool
 	if err != nil {
 		return false, fmt.Errorf("failed to open %q: %w", src, err)
 	}
-	tr2 := accounting.Stats(ctx).NewTransfer(dst, nil)
+	tr2 := accounting.Stats(ctx).NewTransfer(src, nil)
 	defer func() {
 		tr2.Done(ctx, nil) // error handling is done by the caller
 	}()
@@ -428,6 +456,10 @@ func CheckSum(ctx context.Context, fsrc, fsum fs.Fs, sumFile string, hashType ha
 
 	if !download && (hashType == hash.None || !opt.Fdst.Hashes().Contains(hashType)) {
 		return fmt.Errorf("%s: hash type is not supported by file system: %s", hashType, opt.Fdst)
+	}
+
+	if options.ReportDirs {
+		fs.Logf(nil, "ignoring --report-dirs as --checkfile is in use.")
 	}
 
 	if sumFile == "" {
@@ -573,6 +605,9 @@ func (c *checkMarch) matchSum(ctx context.Context, sumHash, objHash string, obj 
 type HashSums map[string]string
 
 // ParseSumFile parses a hash SUM file and returns hashes as a map
+//
+// It returns an error if the file has checksum lines but none of them can be
+// used for hashType. A file with no checksum lines gives an empty map.
 func ParseSumFile(ctx context.Context, sumFile fs.Object, hashType hash.Type) (HashSums, error) {
 	rd, err := Open(ctx, sumFile)
 	if err != nil {
@@ -586,6 +621,7 @@ func ParseSumFile(ctx context.Context, sumFile fs.Object, hashType hash.Type) (H
 	re := regexp.MustCompile(`^([^ ]+) (?:\?([^ *]+))?[ *](.+)$`)
 	hashes := HashSums{}
 	marked := map[string]bool{} // files with a hash from a line marked with hashType
+	hasLines := false           // whether there are lines other than blanks and comments
 	for lineNo := 0; true; lineNo++ {
 		line, err := parser.ReadString('\n')
 		if err == io.EOF && line == "" {
@@ -598,6 +634,7 @@ func ParseSumFile(ctx context.Context, sumFile fs.Object, hashType hash.Type) (H
 		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
 		}
+		hasLines = true
 		escaped := line[0] == '\\'
 		if escaped {
 			line = line[1:]
@@ -649,6 +686,9 @@ func ParseSumFile(ctx context.Context, sumFile fs.Object, hashType hash.Type) (H
 	}
 	if err = rd.Close(); err != nil {
 		return nil, err
+	}
+	if hasLines && len(hashes) == 0 {
+		return nil, fmt.Errorf("no usable %v checksum lines found", hashType)
 	}
 	return hashes, nil
 }

@@ -97,6 +97,23 @@ func (s *stream) eof() bool {
 	return s.readBytes >= s.size
 }
 
+// checkErr returns an error if the background stream has failed or finished
+// prematurely before providing the expected bytes.
+func (s *stream) checkErr() error {
+	select {
+	case <-s.done:
+		if s.err == nil || s.err == io.EOF {
+			if s.rw.Size() >= s.size {
+				return nil
+			}
+			return io.ErrUnexpectedEOF
+		}
+		return s.err
+	default:
+		return nil
+	}
+}
+
 // read reads up to len(p) bytes into p. It returns the number of
 // bytes read (0 <= n <= len(p)) and any error encountered. If some
 // data is available but not len(p) bytes, read returns what is
@@ -121,6 +138,14 @@ func (s *stream) read(p []byte) (n int, err error) {
 		// Received a faux io.EOF because we haven't read all the data yet
 		if n >= len(p) {
 			break
+		}
+		// If more data has arrived in the buffer, loop to read it
+		if s.rw.Size() > s.readBytes {
+			continue
+		}
+		// Check if the background stream has errored or finished prematurely
+		if streamErr := s.checkErr(); streamErr != nil {
+			return n, streamErr
 		}
 		// Wait for a write to happen to read more
 		if err := s.waitWrite(s.readBytes + 1); err != nil {

@@ -497,7 +497,13 @@ func (s *syncCopyMove) pairCopyOrMove(ctx context.Context, in *pipe, fdst fs.Fs,
 				err = operations.DeleteFile(ctx, src)
 			}
 		} else {
-			_, err = operations.Copy(ctx, fdst, dst, src.Remote(), src)
+			var newDst fs.Object
+			newDst, err = operations.Copy(ctx, fdst, dst, src.Remote(), src)
+			if err == nil && newDst != nil {
+				if copyComplete := operations.GetLoggerOpt(ctx).CopyComplete; copyComplete != nil {
+					copyComplete(ctx, src, newDst)
+				}
+			}
 		}
 		s.processError(err)
 		if err != nil {
@@ -927,6 +933,29 @@ func (s *syncCopyMove) run() error {
 	return s.currentError()
 }
 
+// SrcListError records that listing the source directory dir failed.
+// Destination-only entries for that directory are not reported, so
+// when deleting, the sync still records ErrorNotDeleting as when
+// DstOnly would have refused to delete after an error. When directory
+// modtimes are applied after the sync, the failed directory is removed
+// from modifiedDirs so its destination modtime is left unchanged.
+// When they are applied during Match instead, that path never records
+// the directory here, so there is nothing to clear.
+func (s *syncCopyMove) SrcListError(dir string) {
+	if s.deleteMode != fs.DeleteModeOff && !s.ci.IgnoreErrors {
+		s.notDeleting.Do(func() {
+			fs.ErrorfCtx(s.ctx, s.fdst, "%v", fs.ErrorNotDeleting)
+			s.processError(fs.ErrorNotDeleting)
+		})
+	}
+	if !s.setDirModTime || !s.setDirModTimeAfter {
+		return
+	}
+	s.setDirModTimeMu.Lock()
+	delete(s.modifiedDirs, dir)
+	s.setDirModTimeMu.Unlock()
+}
+
 // DstOnly have an object which is in the destination only
 func (s *syncCopyMove) DstOnly(dst fs.DirEntry) (recurse bool) {
 	if s.deleteMode == fs.DeleteModeOff {
@@ -975,6 +1004,22 @@ func (s *syncCopyMove) DstOnly(dst fs.DirEntry) (recurse bool) {
 			panic(fmt.Sprintf("unexpected delete mode %d", s.deleteMode))
 		}
 	case fs.Directory:
+		// A directory holding an exclude file is removed from the source
+		// listing by --exclude-if-present, so it looks like it only exists
+		// in the destination. Leave it alone rather than deleting it.
+		// See https://github.com/rclone/rclone/issues/4523
+		if !s.fi.Opt.DeleteExcluded {
+			excluded, err := s.fi.DirContainsExcludeFile(s.ctx, s.fsrc, x.Remote())
+			if err != nil {
+				// Don't delete if we can't tell whether the directory was excluded
+				s.processError(err)
+				return false
+			}
+			if excluded {
+				fs.DebugfCtx(s.ctx, x, "Excluded by --exclude-if-present - not deleting")
+				return false
+			}
+		}
 		// Do the same thing to the entire contents of the directory
 		// Record directory as it is potentially empty and needs deleting
 		if s.fdst.Features().CanHaveEmptyDirectories {

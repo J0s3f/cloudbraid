@@ -24,7 +24,11 @@ import (
 )
 
 const shutdownProcessEnv = "RCLONE_GITANNEX_SHUTDOWN_PROCESS"
-const shutdownProcessGrace = 150 * time.Millisecond
+// shutdownProcessGrace must leave scheduling headroom on loaded CI
+// runners: the supervised exit fires at the deadline, so too small a
+// grace lets the process exit before the output owner gets scheduled
+// to write its final diagnostic (observed as barrier EOF in CI).
+const shutdownProcessGrace = 1 * time.Second
 
 type shutdownProcess struct {
 	cmd      *exec.Cmd

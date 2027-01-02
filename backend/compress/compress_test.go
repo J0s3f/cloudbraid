@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,8 +21,10 @@ import (
 	_ "github.com/rclone/rclone/backend/drive"
 	_ "github.com/rclone/rclone/backend/local"
 	_ "github.com/rclone/rclone/backend/s3"
+	_ "github.com/rclone/rclone/backend/sftp"
 	_ "github.com/rclone/rclone/backend/swift"
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/cache"
 	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/object"
 	"github.com/rclone/rclone/fstest"
@@ -266,6 +269,26 @@ func TestDefaultLevelCompresses(t *testing.T) {
 	}
 }
 
+// TestZstdBlockSize checks that zstd data is stored in blocks of
+// szstdChunkSize however small the reads from the source are.
+func TestZstdBlockSize(t *testing.T) {
+	content := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog "), 60000)
+	f, err := newTestCompressFs(t, "zstd-block-size", "zstd", "")
+	require.NoError(t, err)
+	o := putAndRead(t, f, content)
+	blocks := (len(content) + szstdChunkSize - 1) / szstdChunkSize
+	assert.Len(t, o.meta.CompressionMetadataZstd.BlockData, blocks+1)
+
+	// Read a range which crosses a block boundary
+	start, end := szstdChunkSize-10, szstdChunkSize+10
+	rc, err := o.Open(context.Background(), &fs.RangeOption{Start: int64(start), End: int64(end - 1)})
+	require.NoError(t, err)
+	got, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	require.NoError(t, rc.Close())
+	assert.Equal(t, content[start:end], got)
+}
+
 // TestZstdLevelOff checks that level 0 stores the file uncompressed.
 func TestZstdLevelOff(t *testing.T) {
 	content := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog "), 200)
@@ -346,4 +369,27 @@ func TestOldGzipMetadata(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Check the remote being wrapped comes from the fs cache, so it is
+// shared with anything else using it
+func TestWrappedRemoteFromCache(t *testing.T) {
+	ctx := context.Background()
+	t.Cleanup(cache.Clear)
+	dir := t.TempDir()
+	f, err := fs.NewFs(ctx, fmt.Sprintf(":compress,remote=%q:", dir))
+	require.NoError(t, err)
+	wrapped, err := cache.Get(ctx, dir)
+	require.NoError(t, err)
+	assert.True(t, f.(*Fs).Fs == wrapped, "wrapped remote not taken from the fs cache")
+}
+
+// Check an option which runs a program can't be set over the rc in
+// the connection string of the remote being wrapped
+func TestNewFsRCRefusesWrappedExec(t *testing.T) {
+	ctx := fs.WithRCRequest(context.Background())
+	t.Cleanup(cache.Clear)
+	_, err := fs.NewFs(ctx, `:compress,remote=":sftp,host=127.0.0.1,ssh=false:":`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "runs a program")
 }

@@ -243,7 +243,10 @@ const maxFileNameAttempts = 10000
 // fileName creates a unique random file or directory name
 func fileName() (name string, err error) {
 	for range maxFileNameAttempts {
-		length := randSource.Intn(maxFileNameLength-minFileNameLength) + minFileNameLength
+		length := minFileNameLength
+		if maxFileNameLength > minFileNameLength {
+			length += randSource.Intn(maxFileNameLength - minFileNameLength)
+		}
 		name = random.StringFn(length, randSource)
 		if _, found := fileNames[name]; !found {
 			fileNames[name] = struct{}{}

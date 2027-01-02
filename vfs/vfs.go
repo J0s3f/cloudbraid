@@ -38,13 +38,13 @@ import (
 
 	"github.com/go-git/go-billy/v5"
 	"github.com/rclone/rclone/fs"
-	"github.com/rclone/rclone/fs/cache"
 	"github.com/rclone/rclone/fs/filter"
 	"github.com/rclone/rclone/fs/log"
 	"github.com/rclone/rclone/fs/rc"
 	"github.com/rclone/rclone/fs/walk"
 	"github.com/rclone/rclone/vfs/vfscache"
 	"github.com/rclone/rclone/vfs/vfscommon"
+	"golang.org/x/sync/singleflight"
 )
 
 //go:embed vfs.md
@@ -191,6 +191,7 @@ type VFS struct {
 	usage           *fs.Usage
 	usageErrTime    time.Time
 	usageRefreshing bool
+	usageGroup      singleflight.Group
 	pollMu          sync.Mutex
 	pollChan        chan time.Duration
 	inUse           atomic.Int32 // count of number of opens
@@ -270,11 +271,6 @@ func New(ctx context.Context, f fs.Fs, opt *vfscommon.Options) *VFS {
 	if vfs.Opt.Links {
 		fs.Logf(f, "Symlinks support enabled")
 	}
-
-	// Pin the Fs into the cache so that when we use cache.NewFs
-	// with the same remote string we get this one. The Pin is
-	// removed when the vfs is finalized
-	cache.PinUntilFinalized(f, vfs)
 
 	// Handle supported signals
 	go vfs.signalHandler(ctx)
@@ -370,6 +366,12 @@ func ActiveCount() int {
 // Fs returns the Fs passed into the New call
 func (vfs *VFS) Fs() fs.Fs {
 	return vfs.f
+}
+
+// Context returns the context the VFS was created with, carrying its
+// per-user config (eg auth-proxy filter rules).
+func (vfs *VFS) Context() context.Context {
+	return vfs.ctx
 }
 
 // SetCacheMode change the cache mode
@@ -703,6 +705,13 @@ const (
 	statfsRetryTime  = time.Minute
 )
 
+// statfsWait bounds how long Statfs waits for a usage refresh before using the cached value.
+var statfsWait = 5 * time.Second
+
+// statfsPanic carries a lookup panic from the background refresh
+// goroutine back to Statfs callers, which re-panic it.
+type statfsPanic struct{ v any }
+
 // cloneUsage returns a deep copy of u so the cached usage is VFS-owned and
 // never shares memory with the backend's About result.
 func cloneUsage(u *fs.Usage) *fs.Usage {
@@ -848,7 +857,34 @@ func (vfs *VFS) Statfs() (total, used, free int64) {
 	u := vfs.usage
 	vfs.usageMu.Unlock()
 	if refresh {
-		vfs.refreshUsage(vfs.ctx, doAbout)
+		// Run the refresh in a singleflight goroutine and only wait
+		// statfsWait for it, so a hung About (eg a dead connection)
+		// can't block Statfs callers indefinitely; stale usage is
+		// returned while the refresh continues in the background.
+		// Concurrent stale callers don't wait at all - they return
+		// the stale usage immediately while this refresh runs.
+		ch := vfs.usageGroup.DoChan("", func() (val any, err error) {
+			defer func() {
+				// refreshUsage re-panics lookup panics; recover here
+				// so a panic in the background goroutine can't crash
+				// the process. The panic value is returned to waiting
+				// callers below, which re-panic it in their own
+				// goroutine.
+				if r := recover(); r != nil {
+					val = statfsPanic{v: r}
+					err = nil
+				}
+			}()
+			vfs.refreshUsage(vfs.ctx, doAbout)
+			return nil, nil
+		})
+		select {
+		case res := <-ch:
+			if pv, ok := res.Val.(statfsPanic); ok {
+				panic(pv.v)
+			}
+		case <-time.After(statfsWait):
+		}
 		vfs.usageMu.Lock()
 		u = vfs.usage
 		vfs.usageMu.Unlock()

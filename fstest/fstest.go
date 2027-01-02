@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -279,7 +280,7 @@ func CheckListingWithRoot(t *testing.T, f fs.Fs, dir string, items []Item, expec
 	listingOK := false
 	for i := 1; i <= retries; i++ {
 		objs, dirs, err = walk.GetAll(ctx, f, dir, true, -1)
-		if err != nil && err != fs.ErrorDirNotFound {
+		if err != nil && !errors.Is(err, fs.ErrorDirNotFound) {
 			t.Fatalf("Error listing: %v", err)
 		}
 		gotListing = makeListingFromObjects(objs)

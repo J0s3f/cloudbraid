@@ -424,7 +424,7 @@ func SameObject(src, dst fs.Object) bool {
 		srcPath = strings.ToLower(srcPath)
 		dstPath = strings.ToLower(dstPath)
 	}
-	return srcPath == dstPath
+	return srcPath == dstPath || sameLocalPath(srcFs, dstFs, src.Remote(), dst.Remote())
 }
 
 // Move src object to dst or fdst if nil.  If dst is nil then it uses
@@ -457,7 +457,7 @@ func MoveTransfer(ctx context.Context, fdst fs.Fs, dst fs.Object, remote string,
 func move(ctx context.Context, fdst fs.Fs, dst fs.Object, remote string, src fs.Object, isTransfer bool) (newDst fs.Object, err error) {
 	origRemote := remote // avoid double-transform on fallback to copy
 	remote = transform.Path(ctx, remote, false)
-	if fs.FullPath(src) == fspath.JoinRootPath(fs.ConfigString(fdst), remote) {
+	if fs.FullPath(src) == fspath.JoinRootPath(fs.ConfigString(fdst), remote) || (sameLocalPath(src.Fs(), fdst, src.Remote(), remote) && !caseOnlyRename(src.Fs(), fdst, src.Remote(), remote)) {
 		// nothing to do, and copying an object onto itself then deleting the source would delete it
 		return src, nil
 	}
@@ -490,12 +490,13 @@ func move(ctx context.Context, fdst fs.Fs, dst fs.Object, remote string, src fs.
 	// See if we have Move available
 	if doMove := fdst.Features().Move; doMove != nil && (SameConfig(src.Fs(), fdst) || (SameRemoteType(src.Fs(), fdst) && (fdst.Features().ServerSideAcrossConfigs || ci.ServerSideAcrossConfigs))) {
 		// Delete destination if it exists and is not the same file as src (could be same file while seemingly different if the remote is case insensitive)
+		// If the backend replaces it atomically, leave it for Move so it survives a failure.
 		if dst != nil {
 			if !transform.Transforming(ctx) {
 				remote = dst.Remote()
 			}
 			if !SameObject(src, dst) {
-				if !fdst.Features().MoveOverwrites {
+				if !fdst.Features().MoveOverwrites || dst.Remote() != remote {
 					err = DeleteFile(ctx, dst)
 					if err != nil {
 						return newDst, err
@@ -714,7 +715,30 @@ func SameConfigArr(fdst fs.Info, fsrcs []fs.Fs) bool {
 
 // Same returns true if fdst and fsrc point to the same underlying Fs
 func Same(fdst, fsrc fs.Info) bool {
-	return SameConfig(fdst, fsrc) && strings.Trim(fdst.Root(), "/") == strings.Trim(fsrc.Root(), "/")
+	return SameConfig(fdst, fsrc) && (strings.Trim(fdst.Root(), "/") == strings.Trim(fsrc.Root(), "/") || sameLocalPath(fsrc, fdst, "", ""))
+}
+
+// caseOnlyRename reports whether src and dst are the same Fs/root with
+// names differing only in case. On case-insensitive filesystems such a
+// rename resolves to the same canonical path but is a real rename
+// (eg --fix-case), so same-path guards must not skip it.
+func caseOnlyRename(fsrc, fdst fs.Info, srcRemote, dstRemote string) bool {
+	return SameConfig(fsrc, fdst) && srcRemote != dstRemote && strings.EqualFold(srcRemote, dstRemote) &&
+		strings.EqualFold(strings.Trim(fsrc.Root(), "/"), strings.Trim(fdst.Root(), "/"))
+}
+
+// sameLocalPath reports whether two local paths resolve to the same path.
+func sameLocalPath(fsrc, fdst fs.Info, srcRemote, dstRemote string) bool {
+	srcCanonicalPath, dstCanonicalPath := fsrc.Features().CanonicalPath, fdst.Features().CanonicalPath
+	if srcCanonicalPath == nil || dstCanonicalPath == nil {
+		return false
+	}
+	srcPath, err := srcCanonicalPath(srcRemote)
+	if err != nil {
+		return false
+	}
+	dstPath, err := dstCanonicalPath(dstRemote)
+	return err == nil && srcPath == dstPath
 }
 
 // fixRoot returns the Root with a trailing / if not empty.
@@ -2011,7 +2035,7 @@ func copyURLFn(ctx context.Context, client *http.Client, dstFileName string, url
 		if dstFileNameFromHeader {
 			_, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
 			headerFilename := path.Base(strings.ReplaceAll(params["filename"], "\\", "/"))
-			if err != nil || headerFilename == "" {
+			if err != nil || headerFilename == "." || headerFilename == "/" {
 				return fmt.Errorf("CopyURL failed: filename not found in the Content-Disposition header")
 			}
 			fs.DebugfCtx(ctx, headerFilename, "filename found in Content-Disposition header.")
@@ -2248,7 +2272,7 @@ func MoveOrCopyFile(ctx context.Context, fdst fs.Fs, fsrc fs.Fs, dstFileName str
 	}
 	dstFilePath := path.Join(fdst.Root(), dstFileName)
 	srcFilePath := path.Join(fsrc.Root(), srcFileName)
-	if fdst.Name() == fsrc.Name() && dstFilePath == srcFilePath && !opt.allowOverlap {
+	if fdst.Name() == fsrc.Name() && !caseOnlyRename(fsrc, fdst, srcFileName, dstFileName) && (dstFilePath == srcFilePath || sameLocalPath(fsrc, fdst, srcFileName, dstFileName)) && !opt.allowOverlap {
 		fs.DebugfCtx(ctx, fdst, "don't need to copy/move %s, it is already at target location", dstFileName)
 		if usingLogger {
 			srcObj, _ := fsrc.NewObject(ctx, srcFileName)
@@ -2933,10 +2957,28 @@ func SkipDestructive(ctx context.Context, subject any, action string) (skip bool
 		if do, ok := subject.(interface{ Size() int64 }); ok {
 			size = do.Size()
 		}
+		logf := fs.LogfCtx
+		// --dry-run-output applies to dry run only so --interactive keeps its prompts and NOTICE logs
+		if ci.DryRun && ci.DryRunOutput != fs.DryRunOutputLog {
+			logf = fs.DebugfCtx
+			if ci.DryRunOutput == fs.DryRunOutputList {
+				sizeStr := "-"
+				if size >= 0 {
+					sizeStr = SizeString(size, ci.HumanReadable)
+				}
+				name := fmt.Sprintf("%T", subject)
+				switch subject.(type) {
+				case fmt.Stringer, string:
+					name = fmt.Sprint(subject)
+				}
+				// SyncPrintf is progress-aware under -P so lines print cleanly above the stats block
+				SyncPrintf("%9s %s %s\n", sizeStr, action, name)
+			}
+		}
 		if size >= 0 {
-			fs.LogfCtx(ctx, subject, "Skipped %s as %s is set (size %v)", fs.LogValue("skipped", action), flag, fs.LogValue("size", fs.SizeSuffix(size)))
+			logf(ctx, subject, "Skipped %s as %s is set (size %v)", fs.LogValue("skipped", action), flag, fs.LogValue("size", fs.SizeSuffix(size)))
 		} else {
-			fs.LogfCtx(ctx, subject, "Skipped %s as %s is set", fs.LogValue("skipped", action), flag)
+			logf(ctx, subject, "Skipped %s as %s is set", fs.LogValue("skipped", action), flag)
 		}
 	}
 	return skip

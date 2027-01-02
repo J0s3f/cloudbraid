@@ -88,6 +88,82 @@ func TestCopy(t *testing.T) {
 	r.CheckDirectoryModTimes(t, "sub dir")
 }
 
+func TestCopyCompleteLogger(t *testing.T) {
+	type copyInfo struct {
+		srcSize int64
+		srcTime time.Time
+		dstSize int64
+		dstTime time.Time
+	}
+	for _, test := range []struct {
+		name       string
+		destExists bool
+		sigil      operations.Sigil
+	}{
+		{name: "differ", destExists: true, sigil: operations.Differ},
+		{name: "missing destination", sigil: operations.MissingOnDst},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, ci := fs.AddConfig(context.Background())
+			ci.CheckFirst = true
+			ci.Checkers = 1
+			ci.Transfers = 1
+
+			root := t.TempDir()
+			srcDir := filepath.Join(root, "src")
+			dstDir := filepath.Join(root, "dst")
+			require.NoError(t, os.Mkdir(srcDir, 0o755))
+			require.NoError(t, os.Mkdir(dstDir, 0o755))
+			srcFile := filepath.Join(srcDir, "file")
+			dstFile := filepath.Join(dstDir, "file")
+			t1 := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
+			t2 := t1.Add(time.Hour)
+			require.NoError(t, os.WriteFile(srcFile, []byte("N1 v"), 0o644))
+			require.NoError(t, os.Chtimes(srcFile, t1, t1))
+			if test.destExists {
+				require.NoError(t, os.WriteFile(dstFile, []byte("old"), 0o644))
+			}
+
+			fsrc, err := fs.NewFs(ctx, srcDir)
+			require.NoError(t, err)
+			fdst, err := fs.NewFs(ctx, dstDir)
+			require.NoError(t, err)
+
+			mutated := false
+			var mutationErr error
+			copied := make(chan copyInfo, 1)
+			loggerOpt := operations.NewLoggerOpt()
+			loggerOpt.LoggerFn = func(ctx context.Context, sigil operations.Sigil, src, dst fs.DirEntry, err error) {
+				if !mutated && sigil == test.sigil && src != nil && src.Remote() == "file" {
+					mutated = true
+					mutationErr = os.WriteFile(srcFile, []byte("N2 version"), 0o644)
+					if mutationErr == nil {
+						mutationErr = os.Chtimes(srcFile, t2, t2)
+					}
+				}
+			}
+			loggerOpt.CopyComplete = func(ctx context.Context, src, dst fs.Object) {
+				copied <- copyInfo{src.Size(), src.ModTime(ctx), dst.Size(), dst.ModTime(ctx)}
+			}
+			ctx = operations.WithSyncLogger(ctx, loggerOpt)
+
+			require.NoError(t, Sync(ctx, fdst, fsrc, false))
+			require.NoError(t, mutationErr)
+			require.True(t, mutated, "comparison should rewrite the source before transfer")
+			require.Len(t, copied, 1, "successful copy should report completion once")
+			got := <-copied
+			assert.EqualValues(t, len("N2 version"), got.srcSize)
+			assert.True(t, t2.Equal(got.srcTime), "source modtime: got %v, want %v", got.srcTime, t2)
+			assert.EqualValues(t, len("N2 version"), got.dstSize)
+			assert.True(t, t2.Equal(got.dstTime), "destination modtime: got %v, want %v", got.dstTime, t2)
+
+			content, err := os.ReadFile(dstFile)
+			require.NoError(t, err)
+			assert.Equal(t, "N2 version", string(content))
+		})
+	}
+}
+
 func testCopyMetadata(t *testing.T, createEmptySrcDirs bool) {
 	ctx := context.Background()
 	ctx, ci := fs.AddConfig(ctx)
@@ -715,6 +791,36 @@ func TestMoveExistingNotLoggedAsError(t *testing.T) {
 }
 
 // Test server-side moving a file over itself
+func TestMoveDirThroughSymlink(t *testing.T) {
+	ctx := context.Background()
+	for _, reverse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reverse=%v", reverse), func(t *testing.T) {
+			tempDir := t.TempDir()
+			realDir := filepath.Join(tempDir, "real")
+			linkDir := filepath.Join(tempDir, "link")
+			require.NoError(t, os.Mkdir(realDir, 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(realDir, "file"), []byte("contents"), 0600))
+			if err := os.Symlink(realDir, linkDir); err != nil {
+				t.Skipf("Symlinks are unavailable: %v", err)
+			}
+
+			srcFs, err := fs.NewFs(ctx, realDir)
+			require.NoError(t, err)
+			dstFs, err := fs.NewFs(ctx, linkDir)
+			require.NoError(t, err)
+			if reverse {
+				srcFs, dstFs = dstFs, srcFs
+			}
+
+			err = MoveDir(ctx, dstFs, srcFs, false, false)
+			require.NoError(t, err)
+			contents, err := os.ReadFile(filepath.Join(realDir, "file"))
+			require.NoError(t, err)
+			assert.Equal(t, "contents", string(contents))
+		})
+	}
+}
+
 func TestServerSideMoveOverSelf(t *testing.T) {
 	ctx := context.Background()
 	r := fstest.NewRun(t)
@@ -3461,4 +3567,45 @@ func TestSyncDirModTimeAfterDeletingWhenAlreadyEqual(t *testing.T) {
 
 	r.CheckRemoteListing(t, []fstest.Item{file1, file2}, []string{"files", "dirs"})
 	r.CheckDirectoryModTimes(t, "files", "dirs")
+}
+
+// Test that a directory holding an exclude file is left alone in the
+// destination rather than being deleted - see #4523
+func TestSyncExcludeIfPresent(t *testing.T) {
+	ctx := context.Background()
+	r := fstest.NewRun(t)
+
+	fi, err := filter.NewFilter(nil)
+	require.NoError(t, err)
+	fi.Opt.ExcludeFile = []string{".ignore"}
+	filterCtx := filter.ReplaceConfig(ctx, fi)
+
+	// The exclude file is only in the source, as when it is added to a tree
+	// which has already been synced.
+	//
+	// keep holds the exclude file, so the whole directory is excluded.
+	r.WriteFile("keep/.ignore", "", t1)
+	keep := r.WriteBoth(ctx, "keep/file.txt", "hello", t1)
+	// tree does not, but tree/sub does, so only the subdirectory is excluded
+	// and everything below it has to survive too.
+	r.WriteFile("tree/sub/.ignore", "", t1)
+	keepSub := r.WriteBoth(ctx, "tree/sub/file.txt", "hello", t1)
+	keepDeeper := r.WriteBoth(ctx, "tree/sub/deeper/file.txt", "hello", t1)
+	// A directory with no exclude file and no source counterpart, to show that
+	// ordinary deletion still happens.
+	r.WriteObject(ctx, "gone/file.txt", "hello", t1)
+	// A directory which is in both, and has no exclude file, so it is untouched.
+	other := r.WriteBoth(ctx, "other/file.txt", "hello", t1)
+
+	// Both excluded directories, and everything below them, must survive, while
+	// the directory which is only in the destination is still deleted.
+	accounting.GlobalStats().ResetCounters()
+	require.NoError(t, Sync(filterCtx, r.Fremote, r.Flocal, false))
+	r.CheckRemoteItems(t, keep, keepSub, keepDeeper, other)
+
+	// --delete-excluded still deletes everything which is excluded
+	fi.Opt.DeleteExcluded = true
+	accounting.GlobalStats().ResetCounters()
+	require.NoError(t, Sync(filterCtx, r.Fremote, r.Flocal, false))
+	r.CheckRemoteItems(t, other)
 }

@@ -1,19 +1,24 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config"
+	rclonelog "github.com/rclone/rclone/fs/log"
 	"github.com/rclone/rclone/lib/pacer"
 	"github.com/rclone/rclone/lib/rest"
 	"github.com/stretchr/testify/assert"
@@ -65,6 +70,20 @@ func readJSONBody(r *http.Request, out any) error {
 		return err
 	}
 	return json.Unmarshal(data, out)
+}
+
+func capturePhotosLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	rclonelog.Handler.SetOutput(func(_ slog.Level, text string) {
+		buf.WriteString(text)
+	})
+	t.Cleanup(rclonelog.Handler.ResetOutput)
+	ci := fs.GetConfig(context.Background())
+	oldLevel := ci.LogLevel
+	ci.LogLevel = fs.LogLevelNotice
+	t.Cleanup(func() { ci.LogLevel = oldLevel })
+	return &buf
 }
 
 func testAlbumRecordJSON(name, recordName string, albumType int, parentID string) map[string]any {
@@ -315,6 +334,58 @@ func TestGetPhotos_IncrementalCacheRefresh(t *testing.T) {
 					assert.Equal(t, "new-token", lib.readSyncToken())
 				})
 			}
+		})
+	}
+}
+
+func TestCheckIndexingState(t *testing.T) {
+	const indexingError = "CKCloudDBException:No index with requested name: CPLContainerRelationNotHiddenOrDeletedByAddedDate"
+
+	tests := []struct {
+		name    string
+		fields  map[string]any
+		wantLog string
+		noLog   bool
+	}{
+		{
+			name: "failed",
+			fields: map[string]any{
+				"state":    map[string]any{"value": "FAILED"},
+				"progress": map[string]any{"value": 100},
+				"error":    map[string]any{"value": indexingError},
+			},
+			wantLog: "library indexing state is FAILED (" + indexingError + "), progress 100%, listings may be incomplete",
+		},
+		{
+			name: "running",
+			fields: map[string]any{
+				"state":    map[string]any{"value": "RUNNING"},
+				"progress": map[string]any{"value": 0},
+			},
+			wantLog: "library indexing state is RUNNING, progress 0%, listings may be incomplete",
+		},
+		{
+			name:   "finished",
+			fields: map[string]any{"state": map[string]any{"value": "FINISHED"}},
+			noLog:  true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			log := capturePhotosLog(t)
+			ps := newHTTPTestPhotosService(t, "indexing-state", func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(t, w, map[string]any{"records": []any{map[string]any{"fields": test.fields}}})
+			})
+
+			ps.checkIndexingState(context.Background(), "PrimarySync")
+
+			if test.noLog {
+				assert.Empty(t, log.String())
+				return
+			}
+			assert.Contains(t, log.String(), test.wantLog)
+			assert.NotContains(t, log.String(), "library is still indexing")
 		})
 	}
 }
@@ -1425,7 +1496,7 @@ func TestBuildSmartAlbums(t *testing.T) {
 	}
 
 	// Verify special albums have correct configuration
-	assert.Equal(t, "DESCENDING", albums["Recently Deleted"].Direction)
+	assert.Equal(t, "ASCENDING", albums["Recently Deleted"].Direction)
 	assert.Empty(t, albums["All Photos"].Filters, "All Photos should have no filters")
 	assert.Empty(t, albums["Bursts"].Filters, "Bursts should have no filters")
 	assert.Empty(t, albums["Hidden"].Filters, "Hidden should have no filters")
@@ -1436,6 +1507,77 @@ func TestBuildSmartAlbums(t *testing.T) {
 		require.Len(t, a.Filters, 1, "album %q should have exactly one filter", name)
 		assert.Equal(t, "smartAlbum", a.Filters[0].FieldName)
 		assert.Equal(t, "EQUALS", a.Filters[0].Comparator)
+	}
+}
+
+// Emulates the startRank paging of the iCloud Photos web service: DESCENDING
+// queries count down from startRank, which is clamped to the last photo.
+func TestFetchPhotosParallel_RecentlyDeleted(t *testing.T) {
+	for _, total := range []int{37, 100, 138} {
+		t.Run(strconv.Itoa(total), func(t *testing.T) {
+			var calls atomic.Int32
+			ps := newHTTPTestPhotosService(t, "recently-deleted", func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) > 10 {
+					http.Error(w, "too many requests for the album", http.StatusInternalServerError)
+					return
+				}
+				var body struct {
+					Query struct {
+						FilterBy []struct {
+							FieldName  string `json:"fieldName"`
+							FieldValue struct {
+								Value any `json:"value"`
+							} `json:"fieldValue"`
+						} `json:"filterBy"`
+					} `json:"query"`
+				}
+				if err := readJSONBody(r, &body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				filters := map[string]any{}
+				for _, f := range body.Query.FilterBy {
+					filters[f.FieldName] = f.FieldValue.Value
+				}
+				rank, step := int(filters["startRank"].(float64)), 1
+				if filters["direction"] == "DESCENDING" {
+					rank, step = min(rank, total-1), -1
+				}
+				records := []any{}
+				for ; rank >= 0 && rank < total && len(records) < photosQueryLimit; rank += step {
+					id := fmt.Sprintf("photo-%d", rank)
+					records = append(records,
+						map[string]any{
+							"recordName": id,
+							"recordType": "CPLMaster",
+							"fields": map[string]any{
+								"filenameEnc":    map[string]any{"value": base64.StdEncoding.EncodeToString([]byte(id + ".jpg"))},
+								"resOriginalRes": map[string]any{"value": map[string]any{"downloadURL": "https://example.com/" + id}},
+							},
+						},
+						map[string]any{
+							"recordName": id + "-asset",
+							"recordType": "CPLAsset",
+							"fields": map[string]any{
+								"masterRef": map[string]any{"value": map[string]any{"recordName": id}},
+							},
+						})
+				}
+				writeJSON(t, w, map[string]any{"records": records})
+			})
+
+			album := buildSmartAlbums()["Recently Deleted"]
+			album.lib = &Library{service: ps, zoneID: "PrimarySync", area: areaPrivate}
+			photos, _, err := album.fetchPhotosParallel(context.Background(), int64(total))
+			require.NoError(t, err)
+
+			names := map[string]struct{}{}
+			for _, photo := range photos {
+				names[photo.Filename] = struct{}{}
+			}
+			assert.Len(t, photos, total)
+			assert.Len(t, names, total)
+		})
 	}
 }
 

@@ -888,6 +888,64 @@ func TestNewFilterMatchesPathBraceAlternatives(t *testing.T) {
 	})
 }
 
+func TestNewFilterUnrootedPathGlobDirectoryInclude(t *testing.T) {
+	// An unrooted glob that can match across directories can match at any
+	// depth, so every directory may be an ancestor of a match and none
+	// may be pruned.
+	for _, test := range []struct {
+		name string
+		glob string
+		dirs []includeDirTest
+	}{
+		{
+			name: "unrooted path",
+			glob: "a/b",
+			dirs: []includeDirTest{
+				{"a", true},
+				{"x", true},
+				{"x/a", true},
+				{"x/y", true},
+			},
+		},
+		{
+			name: "unrooted path wildcard",
+			glob: "dir/**",
+			dirs: []includeDirTest{
+				{"dir", true},
+				{"c", true},
+				{"c/dir", true},
+				{"x/y", true},
+			},
+		},
+		{
+			name: "unrooted double star",
+			glob: "a**b",
+			dirs: []includeDirTest{
+				{"a", true},
+				{"x", true},
+				{"x/a", true},
+			},
+		},
+		{
+			name: "rooted path",
+			glob: "/a/b",
+			dirs: []includeDirTest{
+				{"a", true},
+				{"x", false},
+				{"x/a", false},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, err := NewFilter(nil)
+			require.NoError(t, err)
+			require.NoError(t, f.Add(true, test.glob))
+			require.NoError(t, f.Add(false, "/**"))
+			testDirInclude(t, f, test.dirs)
+		})
+	}
+}
+
 func TestNewFilterMatchesIgnoreCase(t *testing.T) {
 	f, err := NewFilter(nil)
 	require.NoError(t, err)
@@ -1044,6 +1102,33 @@ func TestNewFilterMetadataExclude(t *testing.T) {
 	assert.False(t, f.InActive())
 }
 
+func TestNewFilterMetadataIgnoreCase(t *testing.T) {
+	for _, ignoreCase := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ignoreCase=%t", ignoreCase), func(t *testing.T) {
+			t.Run("include", func(t *testing.T) {
+				opt := Opt
+				opt.IgnoreCase = ignoreCase
+				opt.MetaRules.IncludeRule = []string{"THING=THANG"}
+				f, err := NewFilter(&opt)
+				require.NoError(t, err)
+				testIncludeMetadata(t, f, []includeTestMetadata{
+					{"file", fs.Metadata{"thing": "thang"}, ignoreCase},
+				})
+			})
+			t.Run("exclude", func(t *testing.T) {
+				opt := Opt
+				opt.IgnoreCase = ignoreCase
+				opt.MetaRules.ExcludeRule = []string{"THING=THANG"}
+				f, err := NewFilter(&opt)
+				require.NoError(t, err)
+				testIncludeMetadata(t, f, []includeTestMetadata{
+					{"file", fs.Metadata{"thing": "thang"}, !ignoreCase},
+				})
+			})
+		})
+	}
+}
+
 func TestFilterAddDirRuleOrFileRule(t *testing.T) {
 	for _, test := range []struct {
 		included bool
@@ -1110,9 +1195,7 @@ func TestFilterAddDirRuleOrFileRule(t *testing.T) {
 			`--- File filter rules ---
 + (^|/)a/b/c/d$
 --- Directory filter rules ---
-+ (^|/)a/b/c/$
-+ (^|/)a/b/$
-+ (^|/)a/$`,
++ ^.*$`,
 		},
 	} {
 		f, err := NewFilter(nil)
@@ -1338,17 +1421,19 @@ func TestNewFilterUsesDirectoryFilters(t *testing.T) {
 			want: false,
 		},
 		{
+			// Unrooted multi-segment globs can match at any depth so no
+			// directory can be pruned, which means ListR can be used.
 			rules: []string{
 				"+ dir/*.jpg",
 				"- *",
 			},
-			want: true,
+			want: false,
 		},
 		{
 			rules: []string{
 				"+ dir/**",
 			},
-			want: true,
+			want: false,
 		},
 		{
 			rules: []string{
@@ -1394,6 +1479,9 @@ func TestAddConfigRulesIndependent(t *testing.T) {
 			assert.True(t, original.IncludeRemote("new/file"))
 			assert.False(t, cloned.metaRules.include("new/file"))
 			assert.True(t, original.metaRules.include("new/file"))
+			require.NoError(t, cloned.metaRules.Add(false, "THING=THANG"))
+			assert.Equal(t, !ignoreCase, cloned.metaRules.include("thing=thang"))
+			assert.True(t, original.metaRules.include("thing=thang"))
 			include := original.IncludeDirectory(ctx, nil)
 			got, err := include("new")
 			require.NoError(t, err)

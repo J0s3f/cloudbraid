@@ -79,7 +79,7 @@ type Fs struct {
 	opt      Options      // options for this Fs
 	root     string       // the path we are working on
 	f        fs.Fs        // remote we are wrapping
-	wrapper  fs.Fs        // fs that wraps us
+	wrapper  fs.WeakFs    // fs that wraps us
 
 	mu       sync.Mutex          // protects the below
 	archives map[string]*archive // the archives we have, by path
@@ -223,7 +223,6 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (outFs fs
 		f:        wrappedFs,
 		archives: make(map[string]*archive),
 	}
-	cache.PinUntilFinalized(f.f, f)
 	// the features here are ones we could support, and they are
 	// ANDed with the ones from wrappedFs
 	f.features = (&fs.Features{
@@ -581,15 +580,6 @@ func (f *Fs) Precision() time.Duration {
 	return time.Second
 }
 
-// Shutdown the backend, closing any background tasks and any
-// cached connections.
-func (f *Fs) Shutdown(ctx context.Context) error {
-	if do := f.f.Features().Shutdown; do != nil {
-		return do(ctx)
-	}
-	return nil
-}
-
 // PublicLink generates a public link to the remote path (usually readable by anyone)
 func (f *Fs) PublicLink(ctx context.Context, remote string, expire fs.Duration, unlink bool) (string, error) {
 	do := f.f.Features().PublicLink
@@ -662,14 +652,24 @@ func (f *Fs) UnWrap() fs.Fs {
 	return f.f
 }
 
+// CanonicalPath forwards to the wrapped Fs if it implements it.
+func (f *Fs) CanonicalPath(remote string) (string, error) {
+	if u := f.UnWrap(); u != nil {
+		if cp := u.Features().CanonicalPath; cp != nil {
+			return cp(remote)
+		}
+	}
+	return "", errors.New("CanonicalPath not implemented")
+}
+
 // WrapFs returns the Fs that is wrapping this Fs
 func (f *Fs) WrapFs() fs.Fs {
-	return f.wrapper
+	return f.wrapper.Value()
 }
 
 // SetWrapper sets the Fs that is wrapping this Fs
 func (f *Fs) SetWrapper(wrapper fs.Fs) {
-	f.wrapper = wrapper
+	f.wrapper = fs.NewWeakFs(wrapper)
 }
 
 // OpenChunkWriter returns the chunk size and a ChunkWriter
@@ -852,7 +852,6 @@ var (
 	_ fs.DirCacheFlusher = (*Fs)(nil)
 	_ fs.ChangeNotifier  = (*Fs)(nil)
 	_ fs.Abouter         = (*Fs)(nil)
-	_ fs.Shutdowner      = (*Fs)(nil)
 	_ fs.PublicLinker    = (*Fs)(nil)
 	_ fs.PutUncheckeder  = (*Fs)(nil)
 	_ fs.MergeDirser     = (*Fs)(nil)

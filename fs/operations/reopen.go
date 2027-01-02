@@ -105,6 +105,16 @@ func NewReOpen(ctx context.Context, src fs.Object, maxTries int, options ...fs.O
 	if err != nil {
 		return nil, err
 	}
+	// Open may have refreshed the source size (eg local lstat in
+	// Object.Open); adopt it so the range end is not computed from a
+	// stale size captured before the open.
+	if refreshed := h.src.Size(); refreshed >= 0 && refreshed != h.size {
+		h.size = refreshed
+		if limit < 0 {
+			h.end = h.size
+			h.rangeOption.End = -1
+		}
+	}
 	return h, nil
 }
 

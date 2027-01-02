@@ -104,6 +104,12 @@ file.jpg   - matches "file.jpg"
 
 The top level of the remote might not be the top level of the drive.
 
+A pattern which does not start with `/` and contains a `/` or `**` can
+match at any depth in the directory tree. When rclone walks a remote with
+directory filters it therefore cannot prune any directory for such a
+pattern, so all directories are traversed. Root the pattern with a leading
+`/` if you want directories to be pruned.
+
 E.g. for a Microsoft Windows local directory structure
 
 ```text
@@ -954,6 +960,11 @@ dir1/dir2/dir3/.ignore
 
 The command `rclone ls --exclude-if-present .ignore dir1` does
 not list `dir3`, `file3` or `.ignore`.
+
+An excluded directory is treated as if it were not there at all, so
+`rclone sync` does not delete it or its contents at the destination.
+Use `--delete-excluded` if you want the destination copies of excluded
+directories deleted as well.
 
 ## Metadata filters {#metadata}
 

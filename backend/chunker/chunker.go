@@ -407,7 +407,7 @@ type Fs struct {
 	name         string
 	root         string
 	base         fs.Fs          // remote wrapped by chunker overlay
-	wrapper      fs.Fs          // wrapper is used by SetWrapper
+	wrapper      fs.WeakFs      // wrapper is used by SetWrapper
 	useMeta      bool           // false if metadata format is 'none'
 	useMD5       bool           // mutually exclusive with useSHA1
 	useSHA1      bool           // mutually exclusive with useMD5
@@ -1762,11 +1762,39 @@ func (f *Fs) copyOrMove(ctx context.Context, o *Object, remote string, do copyMo
 			break
 		}
 		chunkSuffix := chunkRemote[len(mainRemote):]
-		chunkResult, err := do(ctx, chunk, remote+chunkSuffix)
+		var chunkResult fs.Object
+		chunkResult, err = do(ctx, chunk, remote+chunkSuffix)
 		if err != nil {
 			break
 		}
 		newChunks = append(newChunks, chunkResult)
+	}
+
+	rollback := func(meta fs.Object) {
+		if opName == "move" {
+			if meta != nil && o.main != nil {
+				if _, rbErr := do(ctx, meta, o.main.Remote()); rbErr != nil {
+					fs.Errorf(meta, "Failed to roll back moved metadata: %v", rbErr)
+				}
+			}
+			for i, chunk := range newChunks {
+				if chunk == nil {
+					continue
+				}
+				if _, rbErr := do(ctx, chunk, o.chunks[i].Remote()); rbErr != nil {
+					fs.Errorf(chunk, "Failed to roll back moved chunk: %v", rbErr)
+				}
+			}
+			return
+		}
+		if meta != nil {
+			silentlyRemove(ctx, meta)
+		}
+		for _, chunk := range newChunks {
+			if chunk != nil {
+				silentlyRemove(ctx, chunk)
+			}
+		}
 	}
 
 	// Copy or move old metadata.
@@ -1776,9 +1804,7 @@ func (f *Fs) copyOrMove(ctx context.Context, o *Object, remote string, do copyMo
 		metaObject, err = do(ctx, o.main, remote)
 	}
 	if err != nil {
-		for _, chunk := range newChunks {
-			silentlyRemove(ctx, chunk)
-		}
+		rollback(nil)
 		return nil, err
 	}
 
@@ -1786,7 +1812,7 @@ func (f *Fs) copyOrMove(ctx context.Context, o *Object, remote string, do copyMo
 	newObj := f.newObject(remote, metaObject, newChunks)
 	err = newObj.validate()
 	if err != nil {
-		silentlyRemove(ctx, newObj)
+		rollback(metaObject)
 		return nil, err
 	}
 
@@ -1807,7 +1833,7 @@ func (f *Fs) copyOrMove(ctx context.Context, o *Object, remote string, do copyMo
 
 	// Return the composite object
 	if err != nil {
-		silentlyRemove(ctx, newObj)
+		rollback(metaObject)
 		return nil, err
 	}
 	if oldObject != nil {
@@ -1998,14 +2024,24 @@ func (f *Fs) UnWrap() fs.Fs {
 	return f.base
 }
 
+// CanonicalPath forwards to the wrapped Fs if it implements it.
+func (f *Fs) CanonicalPath(remote string) (string, error) {
+	if u := f.UnWrap(); u != nil {
+		if cp := u.Features().CanonicalPath; cp != nil {
+			return cp(remote)
+		}
+	}
+	return "", errors.New("CanonicalPath not implemented")
+}
+
 // WrapFs returns the Fs that is wrapping this Fs
 func (f *Fs) WrapFs() fs.Fs {
-	return f.wrapper
+	return f.wrapper.Value()
 }
 
 // SetWrapper sets the Fs that is wrapping this Fs
 func (f *Fs) SetWrapper(wrapper fs.Fs) {
-	f.wrapper = wrapper
+	f.wrapper = fs.NewWeakFs(wrapper)
 }
 
 // ChangeNotify calls the passed function with a path
@@ -2036,16 +2072,6 @@ func (f *Fs) ChangeNotify(ctx context.Context, notifyFunc func(string, fs.EntryT
 		notifyFunc(path, entryType)
 	}
 	do(ctx, wrappedNotifyFunc, pollIntervalChan)
-}
-
-// Shutdown the backend, closing any background tasks and any
-// cached connections.
-func (f *Fs) Shutdown(ctx context.Context) error {
-	do := f.base.Features().Shutdown
-	if do == nil {
-		return nil
-	}
-	return do(ctx)
 }
 
 // Object represents a composite file wrapping one or more data chunks
@@ -2675,7 +2701,6 @@ var (
 	_ fs.Abouter         = (*Fs)(nil)
 	_ fs.Wrapper         = (*Fs)(nil)
 	_ fs.ChangeNotifier  = (*Fs)(nil)
-	_ fs.Shutdowner      = (*Fs)(nil)
 	_ fs.ObjectInfo      = (*ObjectInfo)(nil)
 	_ fs.Object          = (*Object)(nil)
 	_ fs.ObjectUnWrapper = (*Object)(nil)

@@ -123,6 +123,17 @@ var ConfigOptionsInfo = Options{{
 	Help:     "Do a trial run with no permanent changes",
 	Groups:   "Config,Important",
 }, {
+	Name:    "dry_run_output",
+	Default: DryRunOutputLog,
+	Help: `How to show skipped items with --dry-run
+
+- LOG: log each skipped item at NOTICE level (default)
+- LIST: print compact "<size> <action> <path>" lines to standard output instead of NOTICE logs, and log details at DEBUG level
+- NONE: suppress per item output, logging details at DEBUG level only
+
+Only applies with --dry-run; --interactive output is unchanged. In LIST mode sizes follow --human-readable and items without a known size show "-" for size.`,
+	Groups: "Config,Logging",
+}, {
 	Name:     "interactive",
 	ShortOpt: "i",
 	Default:  false,
@@ -138,6 +149,11 @@ var ConfigOptionsInfo = Options{{
 	Name:    "contimeout",
 	Default: 60 * time.Second,
 	Help:    "Connect timeout",
+	Groups:  "Networking",
+}, {
+	Name:    "mptcp",
+	Default: false,
+	Help:    "Use Multipath TCP on Linux with fallback to TCP",
 	Groups:  "Networking",
 }, {
 	Name:    "timeout",
@@ -503,12 +519,12 @@ var ConfigOptionsInfo = Options{{
 }, {
 	Name:    "multi_thread_cutoff",
 	Default: SizeSuffix(256 * 1024 * 1024),
-	Help:    "Use multi-thread downloads for files above this size",
+	Help:    "Use multi-thread downloads / uploads for files above this size",
 	Groups:  "Copy",
 }, {
 	Name:    "multi_thread_streams",
 	Default: 4,
-	Help:    "Number of streams to use for multi-thread downloads",
+	Help:    "Number of streams to use for multi-thread downloads / uploads",
 	Groups:  "Copy",
 }, {
 	Name:    "multi_thread_write_buffer_size",
@@ -633,6 +649,7 @@ type ConfigInfo struct {
 	StatsLogLevel              LogLevel          `config:"stats_log_level"`
 	UseJSONLog                 bool              `config:"use_json_log"`
 	DryRun                     bool              `config:"dry_run"`
+	DryRunOutput               DryRunOutput      `config:"dry_run_output"`
 	Interactive                bool              `config:"interactive"`
 	Links                      bool              `config:"links"`
 	CheckSum                   bool              `config:"checksum"`
@@ -646,6 +663,7 @@ type ConfigInfo struct {
 	Transfers                  int               `config:"transfers"`
 	ConnectTimeout             Duration          `config:"contimeout"` // Connect timeout
 	Timeout                    Duration          `config:"timeout"`    // Data channel timeout
+	MPTCP                      bool              `config:"mptcp"`
 	ExpectContinueTimeout      Duration          `config:"expect_continue_timeout"`
 	Dump                       DumpFlags         `config:"dump"`
 	InsecureSkipVerify         bool              `config:"no_check_certificate"` // Skip server certificate verification
@@ -831,8 +849,8 @@ func NameTransformRunsProgram(entry string) bool {
 // Unlike Reload it has no process-wide effects, so it can be used on
 // a config made for a single call.
 func (ci *ConfigInfo) Check() error {
-	// Set -vv if --dump is in use
-	if ci.Dump != 0 && ci.LogLevel != LogLevelDebug {
+	// Filters are printed to stdout, not the debug log.
+	if ci.Dump&^DumpFilters != 0 && ci.LogLevel != LogLevelDebug {
 		Logf(nil, "Automatically setting -vv as --dump is enabled")
 		ci.LogLevel = LogLevelDebug
 	}

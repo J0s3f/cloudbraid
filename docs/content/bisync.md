@@ -509,7 +509,7 @@ If the initial deletion count exceeds `--max-delete`, bisync performs a rename
 matching preflight before starting either sync direction. The run still aborts
 if the remaining unmatched deletions exceed the limit.
 
-The preflight uses the selected [`--track-renames-strategy`](/docs/#track-renames-strategy)
+The preflight uses the selected [`--track-renames-strategy`](/docs/#track-renames-strategy-string)
 and the attributes stored in the normal bisync listings. A hash strategy forces
 both listings to use a common hash and is incompatible with
 `--ignore-listing-checksum`. The option only exempts matches when the destination
@@ -1231,6 +1231,12 @@ Note that in the (probably rare) event that `--fix-case` is used AND a file is
 new/changed on both sides AND the checksums match AND the filename case does not
 match, the Path1 filename is considered the winner, for the purposes of
 `--fix-case` (Path2 will be renamed to match it).
+
+### `--name-transform`
+
+Bisync does not support [`--name-transform`](/docs/#name-transform-stringarray).
+If it is set, bisync returns an error and does not sync, including during
+`--resync`.
 
 ## Windows support {#windows}
 

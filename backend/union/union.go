@@ -62,6 +62,20 @@ considered for use in lfs or eplfs policies.`,
 			Advanced: true,
 			Default:  fs.Gibi,
 		}, {
+			Name: "heal_writes",
+			Help: `Heal upstreams which are missing a file on update.
+
+When updating an existing file, normally union only writes to the
+upstreams selected by action_policy which already have the file.
+
+If this is set, union will additionally create the file on any
+upstream selected by create_policy which is missing it. This heals
+unions where create_policy created a file on some upstreams only,
+for example because an upstream was temporarily unavailable when the
+file was first uploaded.`,
+			Advanced: true,
+			Default:  false,
+		}, {
 			Name: "usage_by_listing",
 			Help: `Find the usage of upstreams by listing them if they don't report it.
 
@@ -432,6 +446,28 @@ func (f *Fs) DirMove(ctx context.Context, src fs.Fs, srcRemote, dstRemote string
 	if !ok {
 		fs.Debugf(src, "Can't move directory - not same remote type")
 		return fs.ErrorCantDirMove
+	}
+	_, listErr := f.List(ctx, dstRemote)
+	if listErr == nil {
+		return fs.ErrorDirExists
+	}
+	if !errors.Is(listErr, fs.ErrorDirNotFound) {
+		// Fail closed because an unlistable upstream may contain the destination; only a confirmed file overrides this error.
+		if dstRemote != "" {
+			obj, _ := f.NewObject(ctx, dstRemote)
+			if obj != nil {
+				return fs.ErrorDirExists
+			}
+		}
+		return listErr
+	}
+	if dstRemote != "" {
+		obj, err := f.NewObject(ctx, dstRemote)
+		if obj != nil {
+			return fs.ErrorDirExists
+		} else if err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
+			return err
+		}
 	}
 	upstreams, err := sfs.action(ctx, srcRemote)
 	if err != nil {
@@ -862,6 +898,29 @@ func (f *Fs) create(ctx context.Context, path string) ([]*upstream.Fs, error) {
 	return f.createPolicy.Create(ctx, f.upstreams, path)
 }
 
+// missingCreateUpstreams returns the upstreams selected by create_policy
+// for path which are not already represented amongst entries.
+//
+// This is used by heal_writes to find upstreams which are missing an
+// existing object and should be created rather than updated.
+func (f *Fs) missingCreateUpstreams(ctx context.Context, path string, entries []upstream.Entry) ([]*upstream.Fs, error) {
+	createUpstreams, err := f.create(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	have := make(map[*upstream.Fs]bool, len(entries))
+	for _, e := range entries {
+		have[e.UpstreamFs()] = true
+	}
+	var missing []*upstream.Fs
+	for _, u := range createUpstreams {
+		if !have[u] {
+			missing = append(missing, u)
+		}
+	}
+	return missing, nil
+}
+
 func (f *Fs) searchEntries(entries ...upstream.Entry) (upstream.Entry, error) {
 	return f.searchPolicy.SearchEntries(entries...)
 }
@@ -889,22 +948,6 @@ func (f *Fs) mergeDirEntries(entriesList [][]upstream.Entry) (fs.DirEntries, err
 		entries = append(entries, e)
 	}
 	return entries, nil
-}
-
-// Shutdown the backend, closing any background tasks and any
-// cached connections.
-func (f *Fs) Shutdown(ctx context.Context) error {
-	errs := Errors(make([]error, len(f.upstreams)))
-	multithread(len(f.upstreams), func(i int) {
-		u := f.upstreams[i]
-		if do := u.Features().Shutdown; do != nil {
-			err := do(ctx)
-			if err != nil {
-				errs[i] = fmt.Errorf("%s: %w", u.Name(), err)
-			}
-		}
-	})
-	return errs.Err()
 }
 
 // CleanUp the trash in the Fs
@@ -963,17 +1006,35 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 	})
 	var usedUpstreams []*upstream.Fs
 	var fserr error
-	for i, err := range errs {
+	for _, err := range errs {
 		if err != nil && err != fs.ErrorIsFile {
 			return nil, err
 		}
-		// Only the upstreams returns ErrorIsFile would be used if any
+		// Remember whether any upstream found a file at this path.
 		if err == fs.ErrorIsFile {
-			usedUpstreams = append(usedUpstreams, upstreams[i])
 			fserr = fs.ErrorIsFile
 		}
 	}
 	if fserr == nil {
+		usedUpstreams = upstreams
+	} else {
+		// File roots use the parent directory for every upstream.
+		root = path.Dir(root)
+		if root == "." || root == "/" {
+			root = ""
+		}
+		multithread(len(upstreams), func(i int) {
+			if errs[i] == fs.ErrorIsFile {
+				upstreams[i].RootPath = root
+			} else {
+				upstreams[i], errs[i] = upstream.New(ctx, opt.Upstreams[i], root, opt)
+			}
+		})
+		for _, err := range errs {
+			if err != nil && err != fs.ErrorIsFile {
+				return nil, err
+			}
+		}
 		usedUpstreams = upstreams
 	}
 
@@ -982,13 +1043,6 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		root:      root,
 		opt:       *opt,
 		upstreams: usedUpstreams,
-	}
-	// Correct root if definitely pointing to a file
-	if fserr == fs.ErrorIsFile {
-		f.root = path.Dir(f.root)
-		if f.root == "." || f.root == "/" {
-			f.root = ""
-		}
 	}
 	err = upstream.Prepare(f.upstreams)
 	if err != nil {
@@ -1124,6 +1178,10 @@ var (
 	_ fs.ChangeNotifier  = (*Fs)(nil)
 	_ fs.Abouter         = (*Fs)(nil)
 	_ fs.ListRer         = (*Fs)(nil)
-	_ fs.Shutdowner      = (*Fs)(nil)
 	_ fs.CleanUpper      = (*Fs)(nil)
 )
+
+// CanonicalPath is not implemented for this multi-upstream Fs.
+func (f *Fs) CanonicalPath(remote string) (string, error) {
+	return "", errors.New("CanonicalPath not implemented")
+}

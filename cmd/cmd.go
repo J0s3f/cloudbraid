@@ -93,10 +93,8 @@ func NewFsFile(remote string) (fs.Fs, string) {
 	f, err := cache.Get(ctx, remote)
 	switch err {
 	case fs.ErrorIsFile:
-		cache.Pin(f) // pin indefinitely since it was on the CLI
 		return f, path.Base(fsPath)
 	case nil:
-		cache.Pin(f) // pin indefinitely since it was on the CLI
 		return f, ""
 	default:
 		err = fs.CountError(ctx, err)
@@ -148,7 +146,6 @@ func newFsDir(remote string) fs.Fs {
 		err = fs.CountError(ctx, err)
 		fs.Fatalf(nil, "Failed to create file system for %q: %v", remote, err)
 	}
-	cache.Pin(f) // pin indefinitely since it was on the CLI
 	return f
 }
 
@@ -212,7 +209,6 @@ func NewFsSrcDstFiles(args []string) (fsrc fs.Fs, srcFileName string, fdst fs.Fs
 		_ = fs.CountError(ctx, err)
 		fs.Fatalf(nil, "Failed to create file system for destination %q: %v", dstRemote, err)
 	}
-	cache.Pin(fdst) // pin indefinitely since it was on the CLI
 	return
 }
 
@@ -330,8 +326,9 @@ func Run(Retry bool, showStats bool, cmd *cobra.Command, f func() error) {
 		}
 	}
 
-	// clear cache and shutdown backends
+	// clear cache and shutdown backends, including any not in the cache
 	cache.Clear()
+	fs.ShutdownAll(context.Background())
 	if lastErr := accounting.GlobalStats().GetLastError(); cmdErr == nil {
 		cmdErr = lastErr
 	}
@@ -339,11 +336,14 @@ func Run(Retry bool, showStats bool, cmd *cobra.Command, f func() error) {
 	// Log the final error message and exit
 	if cmdErr != nil {
 		nerrs := accounting.GlobalStats().GetErrors()
+		var msg string
 		if nerrs <= 1 {
-			fs.Logf(nil, "Failed to %s: %v", cmd.Name(), cmdErr)
+			msg = fmt.Sprintf("Failed to %s: %v", cmd.Name(), cmdErr)
 		} else {
-			fs.Logf(nil, "Failed to %s with %d errors: last error was: %v", cmd.Name(), nerrs, cmdErr)
+			msg = fmt.Sprintf("Failed to %s with %d errors: last error was: %v", cmd.Name(), nerrs, cmdErr)
 		}
+		fs.Log(nil, msg)
+		fslog.PrintToConsole(msg)
 	}
 	resolveExitCode(cmdErr)
 }
@@ -585,7 +585,9 @@ func Main() {
 		if strings.HasPrefix(err.Error(), "unknown command") && selfupdateEnabled {
 			Root.PrintErrf("You could use '%s selfupdate' to get latest features.\n\n", Root.CommandPath())
 		}
-		fs.Logf(nil, "Fatal error: %v", err)
+		msg := fmt.Sprintf("Fatal error: %v", err)
+		fs.Log(nil, msg)
+		fslog.PrintToConsole(msg)
 		os.Exit(exitcode.UsageError)
 	}
 }

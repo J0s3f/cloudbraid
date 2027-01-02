@@ -36,12 +36,16 @@ type Features struct {
 	DirModTimeUpdatesOnWrite bool // indicate writing files to a directory updates its modtime
 	FilterAware              bool // can make use of filters if provided for listing
 	PartialUploads           bool // uploaded file can appear incomplete on the fs while it's being uploaded
+	MoveOverwrites           bool // Move atomically replaces an existing destination, so don't delete it first
 	NoMultiThreading         bool // set if can't have multiplethreads on one download open
 	Overlay                  bool // this wraps one or more backends to add functionality
 	ChunkWriterDoesntSeek    bool // set if the chunk writer doesn't need to read the data more than once
 	ChunkWriterVariableSize  bool // set if the chunk writer takes chunks of a size other than ChunkWriterInfo.ChunkSize, within its MinChunkSize and MaxChunkSize
 	DoubleSlash              bool // set if backend supports double slashes in paths
-	MoveOverwrites           bool // set if Move overwrites an existing destination directly
+
+	// CanonicalPath returns the absolute local path with symlinks resolved.
+	// An empty remote refers to the root. It returns an error if resolution fails.
+	CanonicalPath func(remote string) (string, error)
 
 	// Purge all files in the directory specified
 	//
@@ -215,7 +219,8 @@ type Features struct {
 	Command func(ctx context.Context, name string, arg []string, opt map[string]string) (any, error)
 
 	// Shutdown the backend, closing any background tasks and any
-	// cached connections.
+	// cached connections. A wrapping backend doesn't shut down the
+	// backends it wraps, as they are shut down themselves.
 	Shutdown func(ctx context.Context) error
 }
 
@@ -360,6 +365,9 @@ func (ft *Features) Fill(ctx context.Context, f Fs) *Features {
 	if do, ok := f.(OpenWriterAter); ok {
 		ft.OpenWriterAt = do.OpenWriterAt
 	}
+	if do, ok := f.(CanonicalPather); ok {
+		ft.CanonicalPath = do.CanonicalPath
+	}
 	if do, ok := f.(OpenChunkWriter); ok {
 		ft.OpenChunkWriter = do.OpenChunkWriter
 	}
@@ -373,7 +381,9 @@ func (ft *Features) Fill(ctx context.Context, f Fs) *Features {
 		ft.Command = do.Command
 	}
 	if do, ok := f.(Shutdowner); ok {
-		ft.Shutdown = do.Shutdown
+		ft.Shutdown = func(ctx context.Context) error {
+			return shutdownOnce(ctx, f, do.Shutdown)
+		}
 	}
 	return ft.DisableList(GetConfig(ctx).DisableFeatures)
 }
@@ -409,6 +419,7 @@ func (ft *Features) Mask(ctx context.Context, f Fs) *Features {
 	ft.SlowHash = ft.SlowHash && mask.SlowHash
 	ft.FilterAware = ft.FilterAware && mask.FilterAware
 	ft.PartialUploads = ft.PartialUploads && mask.PartialUploads
+	ft.MoveOverwrites = ft.MoveOverwrites && mask.MoveOverwrites
 	ft.NoMultiThreading = ft.NoMultiThreading || mask.NoMultiThreading // a restriction, so either Fs having it applies
 	// ft.Overlay = ft.Overlay && mask.Overlay don't propagate Overlay
 	ft.ChunkWriterDoesntSeek = ft.ChunkWriterDoesntSeek && mask.ChunkWriterDoesntSeek
@@ -485,10 +496,7 @@ func (ft *Features) Mask(ctx context.Context, f Fs) *Features {
 	if mask.Disconnect == nil {
 		ft.Disconnect = nil
 	}
-	// Command is always local so we don't mask it
-	if mask.Shutdown == nil {
-		ft.Shutdown = nil
-	}
+	// Command and Shutdown are always local so we don't mask them
 	return ft.DisableList(GetConfig(ctx).DisableFeatures)
 }
 
@@ -518,6 +526,13 @@ func (ft *Features) WrapsFs(f Fs, w Fs) *Features {
 		wFeatures.SetWrapper(f)
 	}
 	return ft
+}
+
+// CanonicalPather is an optional interface for Fs
+type CanonicalPather interface {
+	// CanonicalPath returns the absolute local path with symlinks resolved.
+	// An empty remote refers to the root. It returns an error if resolution fails.
+	CanonicalPath(remote string) (string, error)
 }
 
 // Purger is an optional interfaces for Fs
@@ -840,7 +855,8 @@ type Commander interface {
 // Shutdowner is an interface to wrap the Shutdown function
 type Shutdowner interface {
 	// Shutdown the backend, closing any background tasks and any
-	// cached connections.
+	// cached connections. A wrapping backend doesn't shut down the
+	// backends it wraps, as they are shut down themselves.
 	Shutdown(ctx context.Context) error
 }
 

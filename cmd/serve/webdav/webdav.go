@@ -403,10 +403,16 @@ func (w *WebDAV) auth(r *http.Request, user, pass string) (value any, err error)
 type webdavRW struct {
 	http.ResponseWriter
 	status int
+	// called once just before the status is written
+	beforeWriteHeader func(statusCode int)
 }
 
 func (rw *webdavRW) WriteHeader(statusCode int) {
 	rw.status = statusCode
+	if rw.beforeWriteHeader != nil {
+		rw.beforeWriteHeader(statusCode)
+		rw.beforeWriteHeader = nil
+	}
 	rw.ResponseWriter.WriteHeader(statusCode)
 }
 
@@ -414,10 +420,30 @@ func (rw *webdavRW) isSuccessfull() bool {
 	return rw.status == 0 || (rw.status >= 200 && rw.status <= 299)
 }
 
+type ocMtimeContextKey struct{}
+
+// parseOCMtime parses the X-OC-MTime header value as Unix seconds.
+func parseOCMtime(r *http.Request) (time.Time, bool) {
+	mh := r.Header.Get("X-OC-Mtime")
+	if mh == "" {
+		return time.Time{}, false
+	}
+	modtimeUnix, err := strconv.ParseInt(mh, 10, 64)
+	if err != nil {
+		fs.Errorf(nil, "Failed to parse modtime: %v", err)
+		return time.Time{}, false
+	}
+	return time.Unix(modtimeUnix, 0), true
+}
+
 func (w *WebDAV) postprocess(r *http.Request, remote string) {
-	// set modtime from requests, don't write to client because status is already written
+	// set modtime from requests, don't write to client because the status may already be written
 	switch r.Method {
-	case "COPY", "MOVE", "PUT":
+	case "COPY", "MOVE":
+		modTime, ok := parseOCMtime(r)
+		if !ok {
+			return
+		}
 		VFS, err := w.getVFS(r.Context())
 		if err != nil {
 			fs.Errorf(nil, "Failed to get VFS: %v", err)
@@ -431,17 +457,9 @@ func (w *WebDAV) postprocess(r *http.Request, remote string) {
 			return
 		}
 
-		mh := r.Header.Get("X-OC-Mtime")
-		if mh != "" {
-			modtimeUnix, err := strconv.ParseInt(mh, 10, 64)
-			if err == nil {
-				err = node.SetModTime(time.Unix(modtimeUnix, 0))
-				if err != nil {
-					fs.Errorf(nil, "Failed to set modtime: %v", err)
-				}
-			} else {
-				fs.Errorf(nil, "Failed to parse modtime: %v", err)
-			}
+		err = node.SetModTime(modTime)
+		if err != nil {
+			fs.Errorf(nil, "Failed to set modtime: %v", err)
 		}
 	}
 }
@@ -522,15 +540,54 @@ func (w *WebDAV) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	if (r.Method == "COPY" || r.Method == "MOVE") && r.Header.Get("Overwrite") == "" {
 		r.Header.Set("Overwrite", "T")
 	}
+	// Apply X-OC-MTime for PUT during Handle.Close so x/net/webdav computes
+	// the PUT response ETag from the updated modification time.
+	if r.Method == "PUT" {
+		if modTime, ok := parseOCMtime(r); ok {
+			r = r.WithContext(context.WithValue(r.Context(), ocMtimeContextKey{}, modTime))
+		}
+	}
 	// Add URL Prefix back to path since webdavhandler needs to
 	// return absolute references.
 	r.URL.Path = w.opt.HTTP.BaseURL + r.URL.Path
 	wrw := &webdavRW{ResponseWriter: rw}
+	postprocessed := false
+	wrw.beforeWriteHeader = func(statusCode int) {
+		if statusCode < 200 || statusCode > 299 {
+			return
+		}
+		postprocessed = true
+		w.postprocess(r, remote)
+		// The ETag of a PUT response was computed before the
+		// modtime from X-OC-Mtime was applied, so recompute it.
+		if r.Method == "PUT" && r.Header.Get("X-OC-Mtime") != "" && rw.Header().Get("ETag") != "" {
+			w.updateETag(r.Context(), rw.Header(), remote)
+		}
+	}
 	w.handler(r).ServeHTTP(wrw, r)
 
-	if wrw.isSuccessfull() {
+	if !postprocessed && wrw.isSuccessfull() {
 		w.postprocess(r, remote)
 	}
+}
+
+// updateETag sets the ETag header from the current state of remote
+func (w *WebDAV) updateETag(ctx context.Context, header http.Header, remote string) {
+	fi, err := w.Stat(ctx, remote)
+	if err != nil {
+		fs.Errorf(remote, "Failed to stat for ETag: %v", err)
+		return
+	}
+	etag, err := fi.(FileInfo).ETag(ctx)
+	if err == webdav.ErrNotImplemented {
+		// Same as the default ETag of golang.org/x/net/webdav
+		etag, err = fmt.Sprintf(`"%x%x"`, fi.ModTime().UnixNano(), fi.Size()), nil
+	}
+	if err != nil {
+		fs.Errorf(remote, "Failed to read ETag: %v", err)
+		return
+	}
+	header.Set("ETag", etag)
 }
 
 // serveDir serves a directory index at dirRemote
@@ -667,6 +724,11 @@ func (w *WebDAV) OpenFile(ctx context.Context, name string, flags int, perm os.F
 	}
 	result, _ := ctx.Value(transferInputKey{}).(*transferInput)
 	h := Handle{Handle: f, w: w, ctx: ctx}
+	if flags&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC) != 0 {
+		if t, ok := ctx.Value(ocMtimeContextKey{}).(time.Time); ok {
+			h.modTime = t
+		}
+	}
 	if result == nil {
 		return h, nil
 	}
@@ -731,6 +793,7 @@ type Handle struct {
 	ctx        context.Context
 	copyReader *putBody
 	input      *putBody
+	modTime    time.Time
 }
 
 // Read tracks COPY source failures for the corresponding destination handle.
@@ -757,7 +820,18 @@ func (h Handle) Close() error {
 			}
 		}
 	}
-	return h.Handle.Close()
+	err := h.Handle.Close()
+	if err != nil {
+		return err
+	}
+	// Apply any X-OC-MTime modtime from PUT before x/net/webdav
+	// computes the response ETag.
+	if !h.modTime.IsZero() {
+		if setErr := h.Handle.Node().SetModTime(h.modTime); setErr != nil {
+			fs.Errorf(nil, "Failed to set modtime: %v", setErr)
+		}
+	}
+	return nil
 }
 
 // Readdir reads directory entries from the handle
@@ -818,27 +892,63 @@ func (h Handle) DeadProps() (map[xml.Name]webdav.Property, error) {
 	return properties, nil
 }
 
-// Patch changes modtime of the underlying resources, it returns ok for all properties, the error is from setModtime if any
-// FIXME does not check for invalid property and SetModTime error
+// Patch changes modtime of the underlying resource and reports unsupported properties as forbidden.
 func (h Handle) Patch(proppatches []webdav.Proppatch) ([]webdav.Propstat, error) {
 	var (
-		stat webdav.Propstat
-		err  error
+		stat          = webdav.Propstat{Status: http.StatusOK}
+		forbidden     = webdav.Propstat{Status: http.StatusForbidden}
+		conflict      = webdav.Propstat{Status: http.StatusConflict}
+		deadProps     map[xml.Name]webdav.Property
+		deadPropsRead bool
+		deadPropsErr  error
+		err           error
 	)
-	stat.Status = http.StatusOK
 	for _, patch := range proppatches {
 		for _, prop := range patch.Props {
-			stat.Props = append(stat.Props, webdav.Property{XMLName: prop.XMLName})
+			if patch.Remove {
+				if !deadPropsRead {
+					deadProps, deadPropsErr = h.DeadProps()
+					if deadPropsErr != nil {
+						return nil, deadPropsErr
+					}
+					deadPropsRead = true
+				}
+				if _, ok := deadProps[prop.XMLName]; !ok {
+					// RFC 4918 treats removing a property that is not present as a no-op.
+					stat.Props = append(stat.Props, webdav.Property{XMLName: prop.XMLName})
+					continue
+				}
+				forbidden.Props = append(forbidden.Props, webdav.Property{XMLName: prop.XMLName})
+				continue
+			}
+
 			if prop.XMLName.Space == "DAV:" && prop.XMLName.Local == "lastmodified" {
 				var modtimeUnix int64
-				modtimeUnix, err = strconv.ParseInt(string(prop.InnerXML), 10, 64)
-				if err == nil {
-					err = h.Handle.Node().SetModTime(time.Unix(modtimeUnix, 0))
+				modtimeUnix, parseErr := strconv.ParseInt(string(prop.InnerXML), 10, 64)
+				if parseErr != nil {
+					conflict.Props = append(conflict.Props, webdav.Property{XMLName: prop.XMLName})
+					continue
 				}
+				stat.Props = append(stat.Props, webdav.Property{XMLName: prop.XMLName})
+				err = h.Handle.Node().SetModTime(time.Unix(modtimeUnix, 0))
+				continue
 			}
+
+			forbidden.Props = append(forbidden.Props, webdav.Property{XMLName: prop.XMLName})
 		}
 	}
-	return []webdav.Propstat{stat}, err
+
+	propstats := make([]webdav.Propstat, 0, 2)
+	if len(stat.Props) != 0 || len(forbidden.Props) == 0 {
+		propstats = append(propstats, stat)
+	}
+	if len(forbidden.Props) != 0 {
+		propstats = append(propstats, forbidden)
+	}
+	if len(conflict.Props) != 0 {
+		propstats = append(propstats, conflict)
+	}
+	return propstats, err
 }
 
 // FileInfo represents info about a file satisfying os.FileInfo and

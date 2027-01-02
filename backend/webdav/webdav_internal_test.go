@@ -24,7 +24,31 @@ import (
 	"github.com/rclone/rclone/fs/operations"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	dav "golang.org/x/net/webdav"
 )
+
+func TestCopyWithTruncatedPutResponse(t *testing.T) {
+	ctx, ci := fs.AddConfig(t.Context())
+	ci.LowLevelRetries = 1
+	handler := &dav.Handler{FileSystem: dav.NewMemFS(), LockSystem: dav.NewMemLS()}
+	require.NoError(t, handler.FileSystem.Mkdir(ctx, "/existing", 0755))
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			w.Header().Set("Content-Length", "100")
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	f, err := webdav.NewFs(ctx, remoteName, "existing", configmap.Simple{"url": ts.URL})
+	require.NoError(t, err)
+	src := object.NewMemoryObject("file.txt", time.Now(), []byte("payload"))
+	dst, err := operations.Copy(ctx, f, nil, src.Remote(), src)
+	require.NoError(t, err)
+	got, err := operations.ReadFile(ctx, dst)
+	require.NoError(t, err)
+	assert.Equal(t, "payload", string(got))
+}
 
 func TestChunkedUploadRetriesOnlyFailedChunk(t *testing.T) {
 	tests := []struct {
@@ -173,6 +197,80 @@ func TestSharepointNTLMMkdirRejectsOKResponse(t *testing.T) {
 	f, err := webdav.NewFs(ctx, remoteName, "", m)
 	require.NoError(t, err)
 	require.Error(t, f.Mkdir(ctx, "folder"), "MKCOL 200 responses must be verified rather than accepted")
+}
+
+func TestPurgeAndRmdirReportMultistatusDeleteErrors(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		status      int
+		body        string
+		wantError   bool
+		wantMessage string
+		do          func(context.Context, fs.Fs) error
+	}{
+		{
+			name:        "Purge reports failed item",
+			status:      http.StatusMultiStatus,
+			body:        `<d:multistatus xmlns:d="DAV:"><d:response><d:href>/locked</d:href><d:status>HTTP/1.1 423 Locked</d:status></d:response></d:multistatus>`,
+			wantError:   true,
+			wantMessage: "/locked: HTTP/1.1 423 Locked",
+			do:          func(ctx context.Context, f fs.Fs) error { return f.Features().Purge(ctx, "") },
+		},
+		{
+			name:        "Rmdir reports failed item",
+			status:      http.StatusMultiStatus,
+			body:        `<d:multistatus xmlns:d="DAV:"><d:response><d:href>/read-only</d:href><d:status>HTTP/1.1 403 Forbidden</d:status></d:response></d:multistatus>`,
+			wantError:   true,
+			wantMessage: "/read-only: HTTP/1.1 403 Forbidden",
+			do:          func(ctx context.Context, f fs.Fs) error { return f.Rmdir(ctx, "") },
+		},
+		{
+			name:   "Purge accepts successful statuses",
+			status: http.StatusMultiStatus,
+			body: `<d:multistatus xmlns:d="DAV:">` +
+				`<d:response><d:href>/deleted</d:href><d:status>HTTP/1.1 200 OK</d:status></d:response>` +
+				`<d:response><d:href>/also-deleted</d:href><d:status>HTTP/1.1 204 No Content</d:status></d:response>` +
+				`</d:multistatus>`,
+			do: func(ctx context.Context, f fs.Fs) error { return f.Features().Purge(ctx, "") },
+		},
+		{
+			name:   "Purge accepts empty multistatus",
+			status: http.StatusMultiStatus,
+			do:     func(ctx context.Context, f fs.Fs) error { return f.Features().Purge(ctx, "") },
+		},
+		{
+			name:   "Purge accepts no content",
+			status: http.StatusNoContent,
+			do:     func(ctx context.Context, f fs.Fs) error { return f.Features().Purge(ctx, "") },
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "PROPFIND" {
+					w.WriteHeader(http.StatusMultiStatus)
+					_, _ = io.WriteString(w, `<d:multistatus xmlns:d="DAV:"></d:multistatus>`)
+					return
+				}
+				require.Equal(t, http.MethodDelete, r.Method)
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.body)
+			}))
+			defer ts.Close()
+
+			configfile.Install()
+			m := configmap.Simple{"type": "webdav", "url": ts.URL}
+			f, err := webdav.NewFs(context.Background(), remoteName, "", m)
+			require.NoError(t, err)
+
+			err = test.do(context.Background(), f)
+			if test.wantError {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), test.wantMessage)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
 
 var (
@@ -533,6 +631,145 @@ func TestCopyFallsBackWhenRangeIgnored(t *testing.T) {
 	assert.Equal(t, int32(1), fullRequests.Load())
 }
 
+type directoryOverwriteTestServer struct {
+	mu               sync.Mutex
+	destinationIsDir bool
+	keepExists       bool
+	copyMoveRequests int
+	deleteRequests   int
+}
+
+func (s *directoryOverwriteTestServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	switch r.Method {
+	case "PROPFIND":
+		isDir := false
+		exists := true
+		switch r.URL.Path {
+		case "/source.txt":
+		case "/dest":
+			isDir = s.destinationIsDir
+		case "/dest/keep.txt":
+			exists = s.keepExists
+		default:
+			exists = false
+		}
+		if !exists {
+			http.NotFound(w, r)
+			return
+		}
+		resourceType := ""
+		if isDir {
+			resourceType = "<d:collection/>"
+		}
+		w.WriteHeader(http.StatusMultiStatus)
+		_, _ = fmt.Fprintf(w, `<d:multistatus xmlns:d="DAV:"><d:response><d:href>%s</d:href><d:propstat><d:prop><d:getcontentlength>3</d:getcontentlength><d:resourcetype>%s</d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`, r.URL.Path, resourceType)
+	case "COPY", "MOVE":
+		s.copyMoveRequests++
+		if r.Header.Get("Overwrite") != "T" {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		// Model servers which replace an existing collection when Overwrite is T.
+		s.destinationIsDir = false
+		s.keepExists = false
+		w.WriteHeader(http.StatusCreated)
+	case "PUT":
+		w.WriteHeader(http.StatusConflict)
+	case "DELETE":
+		s.deleteRequests++
+		s.destinationIsDir = false
+		s.keepExists = false
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		http.Error(w, "unexpected request", http.StatusMethodNotAllowed)
+	}
+}
+
+func prepareDirectoryOverwriteTestFs(ctx context.Context, t *testing.T) (fs.Fs, *directoryOverwriteTestServer, func()) {
+	t.Helper()
+	server := &directoryOverwriteTestServer{
+		destinationIsDir: true,
+		keepExists:       true,
+	}
+	ts := httptest.NewServer(server)
+	configfile.Install()
+	f, err := webdav.NewFs(ctx, remoteName, "", configmap.Simple{
+		"type": "webdav",
+		"url":  ts.URL,
+	})
+	require.NoError(t, err)
+	return f, server, ts.Close
+}
+
+func TestCopyMoveToExistingDirectory(t *testing.T) {
+	for _, method := range []string{"COPY", "MOVE"} {
+		t.Run(method, func(t *testing.T) {
+			ctx := context.Background()
+			f, server, tidy := prepareDirectoryOverwriteTestFs(ctx, t)
+			defer tidy()
+
+			src, err := f.NewObject(ctx, "source.txt")
+			require.NoError(t, err)
+			var dst fs.Object
+			if method == "COPY" {
+				dst, err = f.Features().Copy(ctx, src, "dest")
+			} else {
+				dst, err = f.Features().Move(ctx, src, "dest")
+			}
+
+			assert.ErrorIs(t, err, fs.ErrorIsDir)
+			assert.Nil(t, dst)
+			server.mu.Lock()
+			defer server.mu.Unlock()
+			assert.Equal(t, 0, server.copyMoveRequests)
+			assert.True(t, server.destinationIsDir)
+			assert.True(t, server.keepExists)
+		})
+	}
+}
+
+func TestCopyMoveOverwritesFile(t *testing.T) {
+	for _, method := range []string{"COPY", "MOVE"} {
+		t.Run(method, func(t *testing.T) {
+			ctx := context.Background()
+			f, server, tidy := prepareDirectoryOverwriteTestFs(ctx, t)
+			defer tidy()
+			server.destinationIsDir = false
+			server.keepExists = false
+
+			src, err := f.NewObject(ctx, "source.txt")
+			require.NoError(t, err)
+			if method == "COPY" {
+				_, err = f.Features().Copy(ctx, src, "dest")
+			} else {
+				_, err = f.Features().Move(ctx, src, "dest")
+			}
+			require.NoError(t, err)
+			server.mu.Lock()
+			defer server.mu.Unlock()
+			assert.Equal(t, 1, server.copyMoveRequests)
+		})
+	}
+}
+
+func TestFailedUploadPreservesExistingDirectory(t *testing.T) {
+	ctx := context.Background()
+	f, server, tidy := prepareDirectoryOverwriteTestFs(ctx, t)
+	defer tidy()
+
+	src := object.NewStaticObjectInfo("dest", time.Now(), 3, true, nil, f)
+	_, err := f.Put(ctx, strings.NewReader("new"), src)
+	assert.Error(t, err)
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	assert.Equal(t, 0, server.deleteRequests)
+	assert.True(t, server.destinationIsDir)
+	assert.True(t, server.keepExists)
+}
+
 // TestListAllRetryDoesNotConcatenate verifies that when a listing PROPFIND
 // fails after having partially decoded and is retried, the final listing is
 // exactly the retried response, with no entries carried over from the
@@ -685,6 +922,134 @@ func TestDirMoveDoesNotOverwrite(t *testing.T) {
 	err = f.Features().DirMove(ctx, f, "src", "dst")
 	assert.ErrorIs(t, err, fs.ErrorDirExists)
 	assert.False(t, overwritten.Load(), "existing destination was overwritten")
+}
+
+// TestCheckDownloadRetriesServiceUnavailable checks that a 503 on a
+// download is retried, so a transient server error doesn't fail the
+// check.
+func TestCheckDownloadRetriesServiceUnavailable(t *testing.T) {
+	const (
+		failedGets = 2
+		retries    = 3
+	)
+	var getRequests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "PROPFIND":
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			w.WriteHeader(http.StatusMultiStatus)
+			_, err := fmt.Fprint(w, `<d:multistatus xmlns:d="DAV:">
+<d:response><d:href>/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/file.txt</d:href><d:propstat><d:prop><d:getcontentlength>10</d:getcontentlength><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>`)
+			require.NoError(t, err)
+		case http.MethodGet:
+			if getRequests.Add(1) <= failedGets {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, err := fmt.Fprint(w, `<d:error xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns"><s:exception>Sabre\DAV\Exception\ServiceUnavailable</s:exception><s:message>503 Service Unavailable</s:message></d:error>`)
+				require.NoError(t, err)
+				return
+			}
+			_, err := io.WriteString(w, "abcdefghij")
+			require.NoError(t, err)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer ts.Close()
+
+	configfile.Install()
+	ctx, ci := fs.AddConfig(context.Background())
+	ci.LowLevelRetries = retries
+	f, err := webdav.NewFs(ctx, remoteName, "", configmap.Simple{
+		"type": "webdav",
+		"url":  ts.URL,
+	})
+	require.NoError(t, err)
+
+	err = operations.CheckDownload(ctx, &operations.CheckOpt{Fsrc: f, Fdst: f})
+	require.NoError(t, err)
+	// The first download retries the failed GETs, then the second
+	// download succeeds first time.
+	assert.Equal(t, int32(failedGets+2), getRequests.Load())
+}
+
+// TestListPropstatStatusError checks that an item whose properties all fail
+// to load is reported as a listing error instead of appearing absent.
+func TestListPropstatStatusError(t *testing.T) {
+	listing := `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">
+<d:response><d:href>/processing.txt</d:href><d:propstat>
+ <d:prop><d:getcontentlength>10</d:getcontentlength><d:resourcetype/></d:prop>
+ <d:status>HTTP/1.1 425 Too Early</d:status>
+</d:propstat></d:response></d:multistatus>`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "PROPFIND", r.Method)
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusMultiStatus)
+		_, err := io.WriteString(w, listing)
+		require.NoError(t, err)
+	}))
+	defer ts.Close()
+
+	configfile.Install()
+	m := configmap.Simple{"type": "webdav", "url": ts.URL}
+	f, err := webdav.NewFs(context.Background(), remoteName, "", m)
+	require.NoError(t, err)
+
+	_, err = f.List(context.Background(), "")
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "processing.txt")
+	assert.ErrorContains(t, err, "425")
+
+	called := false
+	listP, ok := f.(interface {
+		ListP(context.Context, string, fs.ListRCallback) error
+	})
+	require.True(t, ok)
+	err = listP.ListP(context.Background(), "", func(fs.DirEntries) error {
+		called = true
+		return nil
+	})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "processing.txt")
+	assert.False(t, called)
+}
+
+// TestListPropstatStatusSuccess checks that normal and mixed propstat statuses
+// still produce listed items.
+func TestListPropstatStatusSuccess(t *testing.T) {
+	listing := `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">
+<d:response><d:href>/normal.txt</d:href><d:propstat>
+ <d:prop><d:getcontentlength>10</d:getcontentlength><d:resourcetype/></d:prop>
+ <d:status>HTTP/1.1 200 OK</d:status>
+</d:propstat></d:response>
+<d:response><d:href>/mixed.txt</d:href>
+ <d:propstat><d:prop><d:getcontentlength>20</d:getcontentlength><d:resourcetype/></d:prop>
+  <d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+ <d:propstat><d:prop><d:getetag/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>
+</d:response></d:multistatus>`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "PROPFIND", r.Method)
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusMultiStatus)
+		_, err := io.WriteString(w, listing)
+		require.NoError(t, err)
+	}))
+	defer ts.Close()
+
+	configfile.Install()
+	m := configmap.Simple{"type": "webdav", "url": ts.URL}
+	f, err := webdav.NewFs(context.Background(), remoteName, "", m)
+	require.NoError(t, err)
+
+	entries, err := f.List(context.Background(), "")
+	require.NoError(t, err)
+	var remotes []string
+	for _, entry := range entries {
+		remotes = append(remotes, entry.Remote())
+	}
+	assert.ElementsMatch(t, []string{"normal.txt", "mixed.txt"}, remotes)
 }
 
 // TestNextcloudPublicShareHeader checks X-Requested-With is sent for
@@ -1217,4 +1582,33 @@ func TestMoveRetryAfter500(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, int32(1), moveCalls.Load())
 	})
+}
+
+// TestHTMLResponseIsNotAnEmptyDirectory checks that a PROPFIND answered with a
+// well formed HTML page and status 200 - an expired login page, say - is
+// reported as an error. Parsed as a multistatus it looks like a directory with
+// no entries, which lets a sync delete the files in the destination.
+func TestHTMLResponseIsNotAnEmptyDirectory(t *testing.T) {
+	const page = `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>Sign in</body></html>`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "PROPFIND", r.Method)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, err := fmt.Fprint(w, page)
+		require.NoError(t, err)
+	}))
+	defer ts.Close()
+
+	configfile.Install()
+	m := configmap.Simple{
+		"type": "webdav",
+		"url":  ts.URL,
+	}
+	ctx := context.Background()
+
+	f, err := webdav.NewFs(ctx, remoteName, "", m)
+	if err == nil {
+		_, err = f.List(ctx, "")
+	}
+	assert.Error(t, err, "an HTML page answering PROPFIND must not be read as an empty directory")
 }

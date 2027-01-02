@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sync"
 	"time"
 
 	smb2 "github.com/cloudsoda/go-smb2"
@@ -86,6 +87,25 @@ type conn struct {
 	smbShare   *smb2.Share
 	shareName  string
 	lastUsed   time.Time
+}
+
+// connPool holds the idle connections. It doesn't refer to the Fs, so
+// it can be closed once the Fs is garbage collected.
+type connPool struct {
+	mu    sync.Mutex
+	conns []*conn
+}
+
+// closeAll closes every connection in the pool
+func (p *connPool) closeAll() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.conns {
+		if !c.closed() {
+			_ = c.close()
+		}
+	}
+	p.conns = nil
 }
 
 // Closes the connection
@@ -180,26 +200,26 @@ func (f *Fs) getConnection(ctx context.Context, share string) (c *conn, err erro
 	var discarded []*conn
 	idleTimeout := time.Duration(f.opt.IdleTimeout)
 	now := time.Now()
-	f.poolMu.Lock()
-	if idleTimeout > 0 && len(f.pool) > 0 {
-		kept := f.pool[:0]
-		for _, candidate := range f.pool {
+	f.pool.mu.Lock()
+	if idleTimeout > 0 && len(f.pool.conns) > 0 {
+		kept := f.pool.conns[:0]
+		for _, candidate := range f.pool.conns {
 			if !candidate.lastUsed.IsZero() && now.Sub(candidate.lastUsed) >= idleTimeout {
 				discarded = append(discarded, candidate)
 				continue
 			}
 			kept = append(kept, candidate)
 		}
-		clear(f.pool[len(kept):])
-		f.pool = kept
+		clear(f.pool.conns[len(kept):])
+		f.pool.conns = kept
 	}
-	for len(f.pool) > 0 {
+	for len(f.pool.conns) > 0 {
 		// Pop the most recently used connection (LIFO) so active callers reuse
 		// warm connections while genuinely idle ones age out and get closed.
-		idx := len(f.pool) - 1
-		c = f.pool[idx]
-		f.pool[idx] = nil
-		f.pool = f.pool[:idx]
+		idx := len(f.pool.conns) - 1
+		c = f.pool.conns[idx]
+		f.pool.conns[idx] = nil
+		f.pool.conns = f.pool.conns[:idx]
 		err = c.mountShare(share)
 		if err == nil {
 			break
@@ -208,7 +228,7 @@ func (f *Fs) getConnection(ctx context.Context, share string) (c *conn, err erro
 		discarded = append(discarded, c)
 		c = nil
 	}
-	f.poolMu.Unlock()
+	f.pool.mu.Unlock()
 	for _, old := range discarded {
 		_ = old.close()
 	}
@@ -255,20 +275,20 @@ func (f *Fs) putConnection(pc **conn, err error) {
 	}
 
 	c.lastUsed = time.Now()
-	f.poolMu.Lock()
-	f.pool = append(f.pool, c)
+	f.pool.mu.Lock()
+	f.pool.conns = append(f.pool.conns, c)
 	if f.opt.IdleTimeout > 0 && f.drain != nil {
 		f.drain.Reset(time.Duration(f.opt.IdleTimeout)) // nudge on the pool emptying timer
 	}
-	f.poolMu.Unlock()
+	f.pool.mu.Unlock()
 }
 
 // Drain the pool of any connections
 func (f *Fs) drainPool(ctx context.Context) (err error) {
-	f.poolMu.Lock()
-	defer f.poolMu.Unlock()
+	f.pool.mu.Lock()
+	defer f.pool.mu.Unlock()
 	if sessions := f.getSessions(); sessions != 0 {
-		fs.Debugf(f, "Not closing %d unused connections as %d sessions active", len(f.pool), sessions)
+		fs.Debugf(f, "Not closing %d unused connections as %d sessions active", len(f.pool.conns), sessions)
 		if f.opt.IdleTimeout > 0 && f.drain != nil {
 			f.drain.Reset(time.Duration(f.opt.IdleTimeout)) // nudge on the pool emptying timer
 		}
@@ -277,21 +297,21 @@ func (f *Fs) drainPool(ctx context.Context) (err error) {
 	if f.opt.IdleTimeout > 0 && f.drain != nil {
 		f.drain.Stop()
 	}
-	if len(f.pool) != 0 {
-		fs.Debugf(f, "Closing %d unused connections", len(f.pool))
+	if len(f.pool.conns) != 0 {
+		fs.Debugf(f, "Closing %d unused connections", len(f.pool.conns))
 	}
 
 	g, _ := errgroup.WithContext(ctx)
-	for i, c := range f.pool {
+	for i, c := range f.pool.conns {
 		g.Go(func() (err error) {
 			if !c.closed() {
 				err = c.close()
 			}
-			f.pool[i] = nil
+			f.pool.conns[i] = nil
 			return err
 		})
 	}
 	err = g.Wait()
-	f.pool = nil
+	f.pool.conns = nil
 	return err
 }

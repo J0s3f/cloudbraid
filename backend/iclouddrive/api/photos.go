@@ -457,7 +457,7 @@ func buildSmartAlbums() map[string]*Album {
 			Name:       "Recently Deleted",
 			ObjectType: "CPLAssetDeletedByExpungedDate",
 			ListType:   "CPLAssetAndMasterDeletedByExpungedDate",
-			Direction:  "DESCENDING",
+			Direction:  "ASCENDING",
 		},
 	}
 	for name, f := range smartAlbumFilters {
@@ -2365,7 +2365,7 @@ func (ps *PhotosService) lookupDownloadURL(ctx context.Context, recordName, area
 	return res.Value.DownloadURL, nil
 }
 
-// checkIndexingState warns if the iCloud Photo Library is still indexing
+// checkIndexingState logs the iCloud Photo Library indexing state when it is not finished
 func (ps *PhotosService) checkIndexingState(ctx context.Context, zoneName string) {
 	area, zoneID := ps.resolveZone(zoneName)
 
@@ -2377,12 +2377,9 @@ func (ps *PhotosService) checkIndexingState(ctx context.Context, zoneName string
 	var response struct {
 		Records []struct {
 			Fields struct {
-				State struct {
-					Value string `json:"value"`
-				} `json:"state"`
-				Error struct {
-					Value string `json:"value"`
-				} `json:"error"`
+				State    ckStringField  `json:"state"`
+				Progress *ckIntField    `json:"progress"`
+				Error    *ckStringField `json:"error"`
 			} `json:"fields"`
 		} `json:"records"`
 	}
@@ -2396,15 +2393,20 @@ func (ps *PhotosService) checkIndexingState(ctx context.Context, zoneName string
 		fs.Logf(nil, "iclouddrive photos: no indexing state reported, listings may be incomplete")
 		return
 	}
-	state := response.Records[0].Fields.State.Value
+	fields := response.Records[0].Fields
+	state := fields.State.Value
 	if state == indexingStateReady {
 		return
 	}
-	detail := ""
-	if errValue := response.Records[0].Fields.Error.Value; errValue != "" {
-		detail = fmt.Sprintf(" (%s)", errValue)
+	message := fmt.Sprintf("iclouddrive photos: library indexing state is %s", state)
+	if fields.Error != nil && fields.Error.Value != "" {
+		message += fmt.Sprintf(" (%s)", fields.Error.Value)
 	}
-	fs.Logf(nil, "iclouddrive photos: library indexing state is %s%s, listings may be incomplete", state, detail)
+	if fields.Progress != nil {
+		message += fmt.Sprintf(", progress %d%%", fields.Progress.Value)
+	}
+	message += ", listings may be incomplete"
+	fs.Logf(nil, "%s", message)
 }
 
 // requestWithReauth makes a CloudKit request with pacer retry and reauth on 401/421

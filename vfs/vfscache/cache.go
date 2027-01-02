@@ -416,7 +416,7 @@ func rename(osOldPath, osNewPath string) error {
 			return nil
 		}
 	}
-	if err = os.Rename(osOldPath, osNewPath); err != nil {
+	if err = file.Rename(osOldPath, osNewPath); err != nil {
 		return fmt.Errorf("failed to rename in cache: %s to %s: %w", osOldPath, osNewPath, err)
 	}
 	return nil
@@ -451,6 +451,7 @@ func (c *Cache) Rename(name string, newName string, newObj fs.Object) (err error
 		// mark any displaced item as stolen
 		if displaced := c.item[newName]; displaced != nil && displaced != item {
 			displaced.steal()
+			displaced.displace()
 		}
 		c.item[newName] = item
 		delete(c.item, name)

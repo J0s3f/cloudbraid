@@ -532,6 +532,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		UserMetadata:             xattrSupported, // can only R/W general purpose metadata if xattrs are supported
 		FilterAware:              true,
 		PartialUploads:           true,
+		CanonicalPath:            f.canonicalPath,
 	}).Fill(ctx, f)
 	if opt.FollowSymlinks {
 		f.lstat = os.Stat
@@ -624,6 +625,20 @@ func (f *Fs) newObject(remote string) (*Object, error) {
 		name, translatedLink = strings.CutSuffix(remote, fs.LinkSuffix)
 	}
 	if translatedLink {
+		// The stem of a translated link is a name, not path
+		// navigation, so a stem ending in "." or ".." must be
+		// encoded as a name to keep it inside the root:
+		// FromStandardPath leaves dot components untouched for
+		// path navigation, which would otherwise let the name
+		// address the root itself or its parent.
+		if base := path.Base(name); base == "." || base == ".." {
+			enc := encoder.FromStandardName(f.opt.Enc, base)
+			if dir := path.Dir(name); dir == "." {
+				name = enc
+			} else {
+				name = dir + "/" + enc
+			}
+		}
 		// Check this makes a valid native file name
 		native := f.nativePath(name)
 		switch native[strings.LastIndex(native, string(filepath.Separator))+1:] {
@@ -726,7 +741,7 @@ func (f *Fs) List(ctx context.Context, dir string) (entries fs.DirEntries, err e
 	lstatEntry := func(name string) (os.FileInfo, error) {
 		return os.Lstat(filepath.Join(fsDirPath, name))
 	}
-	if f.confineReads() && fsDirPath != f.root {
+	if f.confineReads() && !f.isRootPath(fsDirPath) {
 		// Read the directory through os.Root so a symlink planted at any
 		// parent can't make a directory outside f.root appear inside it.
 		dirRoot, openErr := f.openDirRoot(fsDirPath)
@@ -757,7 +772,8 @@ func (f *Fs) List(ctx context.Context, dir string) (entries fs.DirEntries, err e
 		err = fmt.Errorf("failed to open directory %q: %w", dir, err)
 		fs.Errorf(dir, "%v", err)
 		if isPerm {
-			_ = accounting.Stats(ctx).Error(fserrors.NoRetryError(err))
+			// Noted as well as counted, so callers can tell this from an empty directory.
+			_ = accounting.RecordListError(ctx, fserrors.NoRetryError(err))
 			err = nil // ignore error but fail sync
 		}
 		return nil, err
@@ -956,12 +972,43 @@ func (f *Fs) nativePath(name string) string {
 // It returns errPathEscapes if name resolves outside f.root which can
 // happen depending on the encoding.
 func (f *Fs) localPath(name string) (string, error) {
+	if name == "" {
+		return f.root, nil
+	}
 	localPath := filepath.Join(f.root, f.nativePath(name))
+	if f.isRootPath(localPath) {
+		return f.root, nil
+	}
 	rel, err := filepath.Rel(f.root, localPath)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fserrors.NoRetryError(fmt.Errorf("%q: %w", name, errPathEscapes))
 	}
 	return localPath, nil
+}
+
+// canonicalPath returns the absolute native path with symlinks resolved.
+func (f *Fs) canonicalPath(remote string) (string, error) {
+	localPath, err := f.localPath(remote)
+	if err != nil {
+		return "", err
+	}
+	localPath, err = filepath.Abs(localPath)
+	if err != nil {
+		return "", err
+	}
+	localPath, err = filepath.EvalSymlinks(localPath)
+	if err != nil {
+		return "", err
+	}
+	// EvalSymlinks may return a UNC long-path form on Windows for one
+	// side and a plain path for the other; normalize so equal paths
+	// compare equal.
+	if strings.HasPrefix(localPath, `\\?\UNC\`) {
+		localPath = `\\` + localPath[len(`\\?\UNC\`):]
+	} else {
+		localPath = strings.TrimPrefix(localPath, `\\?\`)
+	}
+	return filepath.Clean(localPath), nil
 }
 
 // Put the Object to the local filesystem
@@ -1507,6 +1554,13 @@ func (o *Object) SetModTime(ctx context.Context, modTime time.Time) error {
 	return o.lstat()
 }
 
+// RefreshMetadata re-stats the file in place, updating size/modtime
+// on this Object. Used after a transfer whose source may have been
+// rewritten during the check phase.
+func (o *Object) RefreshMetadata() error {
+	return o.lstat()
+}
+
 // Storable returns a boolean showing if this object is storable
 func (o *Object) Storable() bool {
 	o.fs.objectMetaMu.RLock()
@@ -1722,10 +1776,54 @@ func (f *Fs) openRoot(localPath string) (root *os.Root, rel string, err error) {
 	return root, rel, nil
 }
 
+// isRootPath reports whether localPath names f.root.
+func (f *Fs) isRootPath(localPath string) bool {
+	return sameRootPath(f.root, localPath, runtime.GOOS == "windows")
+}
+
+// sameRootPath reports whether two paths have the same root spelling after
+// removing trailing separators. Windows paths are case insensitive and accept
+// either slash as a separator.
+func sameRootPath(root, localPath string, windows bool) bool {
+	canonicalize := func(path string) string {
+		if windows {
+			path = strings.ReplaceAll(path, "/", `\`)
+		}
+		minLen := 0
+		if windows {
+			// Keep the separator in drive roots, which distinguishes C:\ from C:.
+			if len(path) >= 3 && path[1] == ':' && path[2] == '\\' {
+				minLen = 3
+			} else if len(path) >= 7 && strings.EqualFold(path[:4], `\\?\`) && path[5] == ':' && path[6] == '\\' {
+				// The same distinction applies to extended-length drive roots.
+				minLen = 7
+			} else if path == `\` {
+				minLen = 1
+			}
+		} else if path == "/" {
+			minLen = 1
+		}
+		separator := byte('/')
+		if windows {
+			separator = '\\'
+		}
+		for len(path) > minLen && path[len(path)-1] == separator {
+			path = path[:len(path)-1]
+		}
+		return path
+	}
+	root = canonicalize(root)
+	localPath = canonicalize(localPath)
+	if windows {
+		return strings.EqualFold(root, localPath)
+	}
+	return root == localPath
+}
+
 // openRead opens localPath for reading. When confining reads it goes through
 // os.Root so a symlink at any parent can't redirect it out of f.root.
 func (f *Fs) openRead(localPath string) (fd *os.File, err error) {
-	if !f.confineReads() || localPath == f.root {
+	if !f.confineReads() || f.isRootPath(localPath) {
 		return file.Open(localPath)
 	}
 	root, rel, err := f.openRoot(localPath)
@@ -1740,7 +1838,7 @@ func (f *Fs) openRead(localPath string) (fd *os.File, err error) {
 // reads it goes through os.Root so a symlink at any parent can't redirect it
 // out of f.root.
 func (f *Fs) readlink(localPath string) (target string, err error) {
-	if !f.confineReads() || localPath == f.root {
+	if !f.confineReads() || f.isRootPath(localPath) {
 		return os.Readlink(localPath)
 	}
 	root, rel, err := f.openRoot(localPath)
@@ -1801,7 +1899,7 @@ func (f *Fs) mkdirAll(localPath string) (err error) {
 // at any parent can't make a path outside the destination look like it
 // exists, which would let it be read or its metadata be written there.
 func (f *Fs) lstatRoot(localPath string) (fi os.FileInfo, err error) {
-	if !f.confineReads() || localPath == f.root {
+	if !f.confineReads() || f.isRootPath(localPath) {
 		return f.lstat(localPath)
 	}
 	root, rel, err := f.openRoot(localPath)
@@ -2043,7 +2141,15 @@ func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, op
 		w = io.MultiWriter(w, hasher)
 	}
 
-	_, err = io.Copy(w, in)
+	n, err := io.Copy(w, in)
+	if err == nil && !o.translatedLink {
+		// If the source supplied fewer bytes than declared, a
+		// preallocate-to-size (eg darwin Truncate) may have extended
+		// the file with zeros; cut it back to what was written.
+		if file, ok := out.(*os.File); ok && n < src.Size() {
+			_ = file.Truncate(n)
+		}
+	}
 	closeErr := out.Close()
 	if err == nil {
 		err = closeErr
