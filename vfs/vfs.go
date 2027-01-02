@@ -368,6 +368,12 @@ func (vfs *VFS) Fs() fs.Fs {
 	return vfs.f
 }
 
+// Context returns the context the VFS was created with, carrying its
+// per-user config (eg auth-proxy filter rules).
+func (vfs *VFS) Context() context.Context {
+	return vfs.ctx
+}
+
 // SetCacheMode change the cache mode
 func (vfs *VFS) SetCacheMode(cacheMode vfscommon.CacheMode) {
 	vfs.shutdownCache()
