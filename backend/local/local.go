@@ -1554,6 +1554,13 @@ func (o *Object) SetModTime(ctx context.Context, modTime time.Time) error {
 	return o.lstat()
 }
 
+// RefreshMetadata re-stats the file in place, updating size/modtime
+// on this Object. Used after a transfer whose source may have been
+// rewritten during the check phase.
+func (o *Object) RefreshMetadata() error {
+	return o.lstat()
+}
+
 // Storable returns a boolean showing if this object is storable
 func (o *Object) Storable() bool {
 	o.fs.objectMetaMu.RLock()

@@ -4,6 +4,7 @@ package file
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -171,7 +172,10 @@ func Rename(oldPath, newPath string) error {
 	if err != nil {
 		// POSIX rename is unsupported here (pre Windows 10 1607 or a non-NTFS
 		// filesystem); fall back to a plain rename.
-		return os.Rename(oldPath, newPath)
+		if fallbackErr := os.Rename(oldPath, newPath); fallbackErr != nil {
+			return linkErr(fmt.Errorf("posix rename: %w; fallback: %w", err, fallbackErr))
+		}
+		return nil
 	}
 	return nil
 }
