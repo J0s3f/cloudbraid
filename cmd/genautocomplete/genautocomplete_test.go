@@ -106,7 +106,10 @@ printf '%s' "${COMPREPLY[@]}"
 			command.Env = append(os.Environ(), "RCLONE_CONFIG="+os.DevNull)
 			out, err := command.Output()
 			require.NoError(t, err)
-			assert.Equal(t, test.want, string(out))
+			// Windows bash backslash-escapes spaces in completions
+			// where unix bash leaves them quoted; both insert the
+			// same word, so compare unescaped.
+			assert.Equal(t, strings.ReplaceAll(test.want, `\ `, " "), strings.ReplaceAll(string(out), `\ `, " "))
 		})
 	}
 }
