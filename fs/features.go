@@ -365,6 +365,9 @@ func (ft *Features) Fill(ctx context.Context, f Fs) *Features {
 	if do, ok := f.(OpenWriterAter); ok {
 		ft.OpenWriterAt = do.OpenWriterAt
 	}
+	if do, ok := f.(CanonicalPather); ok {
+		ft.CanonicalPath = do.CanonicalPath
+	}
 	if do, ok := f.(OpenChunkWriter); ok {
 		ft.OpenChunkWriter = do.OpenChunkWriter
 	}
@@ -523,6 +526,13 @@ func (ft *Features) WrapsFs(f Fs, w Fs) *Features {
 		wFeatures.SetWrapper(f)
 	}
 	return ft
+}
+
+// CanonicalPather is an optional interface for Fs
+type CanonicalPather interface {
+	// CanonicalPath returns the absolute local path with symlinks resolved.
+	// An empty remote refers to the root. It returns an error if resolution fails.
+	CanonicalPath(remote string) (string, error)
 }
 
 // Purger is an optional interfaces for Fs

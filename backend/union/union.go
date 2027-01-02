@@ -1180,3 +1180,8 @@ var (
 	_ fs.ListRer         = (*Fs)(nil)
 	_ fs.CleanUpper      = (*Fs)(nil)
 )
+
+// CanonicalPath is not implemented for this multi-upstream Fs.
+func (f *Fs) CanonicalPath(remote string) (string, error) {
+	return "", errors.New("CanonicalPath not implemented")
+}

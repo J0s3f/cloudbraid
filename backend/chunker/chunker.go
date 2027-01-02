@@ -2024,6 +2024,16 @@ func (f *Fs) UnWrap() fs.Fs {
 	return f.base
 }
 
+// CanonicalPath forwards to the wrapped Fs if it implements it.
+func (f *Fs) CanonicalPath(remote string) (string, error) {
+	if u := f.UnWrap(); u != nil {
+		if cp := u.Features().CanonicalPath; cp != nil {
+			return cp(remote)
+		}
+	}
+	return "", errors.New("CanonicalPath not implemented")
+}
+
 // WrapFs returns the Fs that is wrapping this Fs
 func (f *Fs) WrapFs() fs.Fs {
 	return f.wrapper.Value()

@@ -1358,3 +1358,8 @@ var (
 	_ fs.OpenWriterAter  = (*Fs)(nil)
 	_ fs.FullObject      = (*Object)(nil)
 )
+
+// CanonicalPath is not implemented for this multi-upstream Fs.
+func (f *Fs) CanonicalPath(remote string) (string, error) {
+	return "", errors.New("CanonicalPath not implemented")
+}
