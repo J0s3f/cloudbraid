@@ -22,6 +22,7 @@ import (
 	"github.com/rclone/rclone/cmd/serve/proxy/proxyflags"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/accounting"
+	"github.com/rclone/rclone/fs/filter"
 	"github.com/rclone/rclone/fs/config/flags"
 	"github.com/rclone/rclone/fs/rc"
 	libhttp "github.com/rclone/rclone/lib/http"
@@ -316,7 +317,18 @@ func (s *HTTP) serveDir(w http.ResponseWriter, r *http.Request, dirRemote string
 
 	// Make the entries for display
 	directory := serve.NewDirectory(dirRemote, s.server.HTMLTemplate())
+	fi := filter.GetConfig(VFS.Context())
 	for _, node := range dirEntries {
+		// Hide directories which don't themselves match the filter
+		// (eg an auth-proxy _filter): traversal inclusion would show
+		// ancestor/excluded directories which shouldn't be listed.
+		// Only for display; traversal still uses IncludeDirectory.
+		if node.IsDir() && len(fi.Opt.ExcludeFile) == 0 {
+			include, excluded, err := fi.IncludeDirectoryForListing(VFS.Context(), nil, node.Path())
+			if err == nil && (excluded || !include) {
+				continue
+			}
+		}
 		if vfscommon.Opt.NoModTime {
 			directory.AddHTMLEntry(node.Path(), node.IsDir(), node.Size(), time.Time{})
 		} else {
