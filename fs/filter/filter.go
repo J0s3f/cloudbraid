@@ -547,6 +547,22 @@ func (f *Filter) IncludeDirectoryForListing(ctx context.Context, fs fs.Fs, remot
 	return !f.listDirHasInclude, false, nil
 }
 
+// IncludeDirectoryForListingFunc returns an IncludeDirectory-shaped
+// function which reports whether a directory should be shown in a
+// listing: only if the directory itself matches a filter rule (or
+// there are no include rules), not merely because it may contain
+// matches below it. Traversal must still use IncludeDirectory so
+// ancestor directories of matches are descended into.
+func (f *Filter) IncludeDirectoryForListingFunc(ctx context.Context, fsrc fs.Fs) func(string) (bool, error) {
+	return func(remote string) (bool, error) {
+		include, excluded, err := f.IncludeDirectoryForListing(ctx, fsrc, remote)
+		if err != nil || excluded {
+			return false, err
+		}
+		return include, nil
+	}
+}
+
 // DirContainsExcludeFile checks if exclude file is present in a
 // directory. If fs is nil, it works properly if ExcludeFile is an
 // empty string (for testing).
