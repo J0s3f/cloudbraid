@@ -94,6 +94,7 @@ func testSyncUnlistableSrcDir(t *testing.T, mode fs.DeleteMode, permDenied bool)
 	checkDirTime := setDistinctDirModTime(ctx, t, r)
 
 	accounting.GlobalStats().ResetCounters()
+	t.Cleanup(func() { accounting.GlobalStats().ResetCounters() })
 
 	fsrc := r.Flocal
 	if permDenied {
@@ -192,6 +193,7 @@ func TestSyncUnlistableSrcDirPartialListing(t *testing.T) {
 	fileKeep := r.WriteObject(ctx, "z/sub/c", "keep", t1)
 
 	accounting.GlobalStats().ResetCounters()
+	t.Cleanup(func() { accounting.GlobalStats().ResetCounters() })
 	fsrc := &partialErrorListFs{Fs: r.Flocal, dir: "z"}
 	require.Error(t, Sync(ctx, r.Fremote, fsrc, false))
 	require.Error(t, accounting.GlobalStats().GetLastError())
