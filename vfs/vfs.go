@@ -44,6 +44,7 @@ import (
 	"github.com/rclone/rclone/fs/walk"
 	"github.com/rclone/rclone/vfs/vfscache"
 	"github.com/rclone/rclone/vfs/vfscommon"
+	"golang.org/x/sync/singleflight"
 )
 
 //go:embed vfs.md
@@ -190,6 +191,7 @@ type VFS struct {
 	usage           *fs.Usage
 	usageErrTime    time.Time
 	usageRefreshing bool
+	usageGroup      singleflight.Group
 	pollMu          sync.Mutex
 	pollChan        chan time.Duration
 	inUse           atomic.Int32 // count of number of opens
@@ -697,6 +699,13 @@ const (
 	statfsRetryTime  = time.Minute
 )
 
+// statfsWait bounds how long Statfs waits for a usage refresh before using the cached value.
+var statfsWait = 5 * time.Second
+
+// statfsPanic carries a lookup panic from the background refresh
+// goroutine back to Statfs callers, which re-panic it.
+type statfsPanic struct{ v any }
+
 // cloneUsage returns a deep copy of u so the cached usage is VFS-owned and
 // never shares memory with the backend's About result.
 func cloneUsage(u *fs.Usage) *fs.Usage {
@@ -835,14 +844,37 @@ func (vfs *VFS) Statfs() (total, used, free int64) {
 	vfs.usageMu.Lock()
 	stale := vfs.usageTime.IsZero() || time.Since(vfs.usageTime) >= time.Duration(vfs.Opt.DirCacheTime)
 	retryAllowed := vfs.usageErrTime.IsZero() || time.Since(vfs.usageErrTime) >= statfsRetryTime
-	refresh := (doAbout != nil || vfs.Opt.UsedIsSize) && stale && retryAllowed && !vfs.usageRefreshing
-	if refresh {
-		vfs.usageRefreshing = true
-	}
+	refresh := (doAbout != nil || vfs.Opt.UsedIsSize) && stale && retryAllowed
 	u := vfs.usage
 	vfs.usageMu.Unlock()
 	if refresh {
-		vfs.refreshUsage(vfs.ctx, doAbout)
+		// Run the refresh in a singleflight goroutine and only wait
+		// statfsWait for it, so a hung About (eg a dead connection)
+		// can't block Statfs callers indefinitely; stale usage is
+		// returned while the refresh continues in the background.
+		// Concurrent stale callers join the same flight.
+		ch := vfs.usageGroup.DoChan("", func() (val any, err error) {
+			defer func() {
+				// refreshUsage re-panics lookup panics; recover here
+				// so a panic in the background goroutine can't crash
+				// the process. The panic value is returned to waiting
+				// callers below, which re-panic it in their own
+				// goroutine.
+				if r := recover(); r != nil {
+					val = statfsPanic{v: r}
+					err = nil
+				}
+			}()
+			vfs.refreshUsage(vfs.ctx, doAbout)
+			return nil, nil
+		})
+		select {
+		case res := <-ch:
+			if pv, ok := res.Val.(statfsPanic); ok {
+				panic(pv.v)
+			}
+		case <-time.After(statfsWait):
+		}
 		vfs.usageMu.Lock()
 		u = vfs.usage
 		vfs.usageMu.Unlock()
