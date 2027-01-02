@@ -595,9 +595,10 @@ func testFileRename(t *testing.T, mode vfscommon.CacheMode, inCache bool, forceC
 	item.Path = "newLeaf"
 	r.CheckRemoteItems(t, item)
 
-	// check file in cache
+	// check file in cache (rename through the cache is async on
+	// some platforms, so poll briefly)
 	if inCache {
-		assert.True(t, vfs.cache.Exists(item.Path))
+		assert.Eventually(t, func() bool { return vfs.cache.Exists(item.Path) }, 10*time.Second, 10*time.Millisecond)
 	}
 
 	// check file exists in the vfs layer at its new name
@@ -611,9 +612,9 @@ func testFileRename(t *testing.T, mode vfscommon.CacheMode, inCache bool, forceC
 	item.Path = "dir/file1"
 	r.CheckRemoteItems(t, item)
 
-	// check file in cache
+	// check file in cache (poll briefly, see above)
 	if inCache {
-		assert.True(t, vfs.cache.Exists(item.Path))
+		assert.Eventually(t, func() bool { return vfs.cache.Exists(item.Path) }, 10*time.Second, 10*time.Millisecond)
 	}
 
 	// now try renaming it with the file open

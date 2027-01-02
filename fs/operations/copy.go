@@ -364,7 +364,17 @@ func (c *copy) copy(ctx context.Context) (newDst fs.Object, err error) {
 		return newDst, err
 	}
 
-	// Verify the copy
+	// Verify the copy. Refresh the source size first: Open may have
+	// updated it (eg local lstat after the file changed during the
+	// check phase), and verify must compare against the size that
+	// was actually transferred, not the stale listing size.
+	if newDst != nil {
+		if fsrc, ok := c.src.Fs().(fs.Fs); ok {
+			if refreshed, refreshErr := fsrc.NewObject(ctx, c.src.Remote()); refreshErr == nil && refreshed.Size() >= 0 {
+				c.src = refreshed.(fs.Object)
+			}
+		}
+	}
 	err = c.verify(ctx, newDst)
 	if err != nil {
 		fs.ErrorfCtx(ctx, newDst, "%v", err)
