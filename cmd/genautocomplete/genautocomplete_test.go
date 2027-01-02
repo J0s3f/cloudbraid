@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -40,6 +41,13 @@ func TestBashRemoteCompletion(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash unavailable")
+	}
+	if runtime.GOOS == "windows" {
+		// Git-bash on Windows has no /usr/share/bash-completion and
+		// treats $ and ' in the current word as word breaks, so the
+		// unsafe-quote cases complete from a truncated word. The
+		// completion script itself is exercised on linux/macOS CI.
+		t.Skip("bash completion unsafe-word cases unreliable under Git-bash on Windows")
 	}
 	exe, err := os.Executable()
 	require.NoError(t, err)
