@@ -275,6 +275,12 @@ func TestCertificateCopy(t *testing.T) {
 		switch r.URL.Path {
 		case drive + "/root":
 			_, _ = fmt.Fprint(w, `{"id":"root","folder":{}}`)
+		case drive + "/root/delta":
+			_, _ = fmt.Fprint(w, `{"value":[{"id":"a","name":"a.txt","file":{},"size":4,"lastModifiedDateTime":"2025-01-01T00:00:00Z"},{"id":"dir","name":"sub","folder":{"childCount":1}}]}`)
+		case drive + "/root:/a.txt":
+			_, _ = fmt.Fprint(w, `{"id":"a","name":"a.txt","file":{},"size":4,"lastModifiedDateTime":"2025-01-01T00:00:00Z"}`)
+		case drive + "/root:/sub/b.txt":
+			_, _ = fmt.Fprintf(w, `{"id":"b","name":"b.txt","file":{},"size":%d,"lastModifiedDateTime":"2025-01-01T00:00:00Z"}`, len(nested.Load().(string)))
 		case drive + "/items/root/children":
 			_, _ = fmt.Fprint(w, `{"value":[
 				{"id":"a","name":"a.txt","file":{},"size":4,"lastModifiedDateTime":"2025-01-01T00:00:00Z"},
