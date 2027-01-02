@@ -578,7 +578,6 @@ func TestVFSStatfsStaleDoesNotBlock(t *testing.T) {
 
 	done := make(chan struct{})
 	var gotTotal, gotUsed, gotFree int64
-	startedAt := time.Now()
 	go func() {
 		gotTotal, gotUsed, gotFree = vfs.Statfs()
 		close(done)
@@ -588,7 +587,9 @@ func TestVFSStatfsStaleDoesNotBlock(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Statfs blocked by About")
 	}
-	assert.GreaterOrEqual(t, time.Since(startedAt), statfsWait)
+	// Concurrent callers return stale usage without waiting for the
+	// refresh (only the caller that started it waits, bounded by
+	// statfsWait).
 	assert.Equal(t, total, gotTotal)
 	assert.Equal(t, used, gotUsed)
 	assert.Equal(t, free, gotFree)

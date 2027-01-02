@@ -844,7 +844,10 @@ func (vfs *VFS) Statfs() (total, used, free int64) {
 	vfs.usageMu.Lock()
 	stale := vfs.usageTime.IsZero() || time.Since(vfs.usageTime) >= time.Duration(vfs.Opt.DirCacheTime)
 	retryAllowed := vfs.usageErrTime.IsZero() || time.Since(vfs.usageErrTime) >= statfsRetryTime
-	refresh := (doAbout != nil || vfs.Opt.UsedIsSize) && stale && retryAllowed
+	refresh := (doAbout != nil || vfs.Opt.UsedIsSize) && stale && retryAllowed && !vfs.usageRefreshing
+	if refresh {
+		vfs.usageRefreshing = true
+	}
 	u := vfs.usage
 	vfs.usageMu.Unlock()
 	if refresh {
@@ -852,7 +855,8 @@ func (vfs *VFS) Statfs() (total, used, free int64) {
 		// statfsWait for it, so a hung About (eg a dead connection)
 		// can't block Statfs callers indefinitely; stale usage is
 		// returned while the refresh continues in the background.
-		// Concurrent stale callers join the same flight.
+		// Concurrent stale callers don't wait at all - they return
+		// the stale usage immediately while this refresh runs.
 		ch := vfs.usageGroup.DoChan("", func() (val any, err error) {
 			defer func() {
 				// refreshUsage re-panics lookup panics; recover here
