@@ -50,11 +50,13 @@ func TestPreAllocate(t *testing.T) {
 	blocksAfterHalf := blocks(t, f)
 	assert.Greater(t, blocksAfterHalf, blocksAfterPreAllocate)
 
-	// write the rest - blocks should grow again
+	// write the rest - blocks should grow again (APFS may already
+	// have allocated the full extent on the first write, so allow
+	// them to stay the same)
 	_, err = f.Write(bytes.Repeat([]byte{0xAB}, size/2))
 	require.NoError(t, err)
 	blocksAfterFull := blocks(t, f)
-	assert.Greater(t, blocksAfterFull, blocksAfterHalf)
+	assert.GreaterOrEqual(t, blocksAfterFull, blocksAfterHalf)
 
 	// size is still the final size
 	info, err = f.Stat()
