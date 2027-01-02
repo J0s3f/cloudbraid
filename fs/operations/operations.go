@@ -457,7 +457,7 @@ func MoveTransfer(ctx context.Context, fdst fs.Fs, dst fs.Object, remote string,
 func move(ctx context.Context, fdst fs.Fs, dst fs.Object, remote string, src fs.Object, isTransfer bool) (newDst fs.Object, err error) {
 	origRemote := remote // avoid double-transform on fallback to copy
 	remote = transform.Path(ctx, remote, false)
-	if fs.FullPath(src) == fspath.JoinRootPath(fs.ConfigString(fdst), remote) || sameLocalPath(src.Fs(), fdst, src.Remote(), remote) {
+	if fs.FullPath(src) == fspath.JoinRootPath(fs.ConfigString(fdst), remote) || (sameLocalPath(src.Fs(), fdst, src.Remote(), remote) && !caseOnlyRename(src.Fs(), fdst, src.Remote(), remote)) {
 		// nothing to do, and copying an object onto itself then deleting the source would delete it
 		return src, nil
 	}
@@ -716,6 +716,15 @@ func SameConfigArr(fdst fs.Info, fsrcs []fs.Fs) bool {
 // Same returns true if fdst and fsrc point to the same underlying Fs
 func Same(fdst, fsrc fs.Info) bool {
 	return SameConfig(fdst, fsrc) && (strings.Trim(fdst.Root(), "/") == strings.Trim(fsrc.Root(), "/") || sameLocalPath(fsrc, fdst, "", ""))
+}
+
+// caseOnlyRename reports whether src and dst are the same Fs/root with
+// names differing only in case. On case-insensitive filesystems such a
+// rename resolves to the same canonical path but is a real rename
+// (eg --fix-case), so same-path guards must not skip it.
+func caseOnlyRename(fsrc, fdst fs.Info, srcRemote, dstRemote string) bool {
+	return SameConfig(fsrc, fdst) && srcRemote != dstRemote && strings.EqualFold(srcRemote, dstRemote) &&
+		strings.EqualFold(strings.Trim(fsrc.Root(), "/"), strings.Trim(fdst.Root(), "/"))
 }
 
 // sameLocalPath reports whether two local paths resolve to the same path.
@@ -2263,7 +2272,7 @@ func MoveOrCopyFile(ctx context.Context, fdst fs.Fs, fsrc fs.Fs, dstFileName str
 	}
 	dstFilePath := path.Join(fdst.Root(), dstFileName)
 	srcFilePath := path.Join(fsrc.Root(), srcFileName)
-	if fdst.Name() == fsrc.Name() && (dstFilePath == srcFilePath || sameLocalPath(fsrc, fdst, srcFileName, dstFileName)) && !opt.allowOverlap {
+	if fdst.Name() == fsrc.Name() && !caseOnlyRename(fsrc, fdst, srcFileName, dstFileName) && (dstFilePath == srcFilePath || sameLocalPath(fsrc, fdst, srcFileName, dstFileName)) && !opt.allowOverlap {
 		fs.DebugfCtx(ctx, fdst, "don't need to copy/move %s, it is already at target location", dstFileName)
 		if usingLogger {
 			srcObj, _ := fsrc.NewObject(ctx, srcFileName)
