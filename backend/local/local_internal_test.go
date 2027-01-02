@@ -449,10 +449,11 @@ func TestWriteReplacesLeafSymlink(t *testing.T) {
 		writeAt   bool
 		inTree    bool // symlink points to a file inside the destination
 		followed  bool
+		blocked   bool // write blocked with errWriteSymlink (upstream security fix GHSA-m37p-m8f8-xmgf supersedes this PR's replace-the-link semantics)
 	}{
-		{name: "Update"},
-		{name: "OpenWriterAt", writeAt: true},
-		{name: "Links", links: true, inTree: true},
+		{name: "Update", blocked: true},
+		{name: "OpenWriterAt", writeAt: true, blocked: true},
+		{name: "Links", links: true, inTree: true, followed: true},
 		{name: "CopyLinks", copyLinks: true, followed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -481,15 +482,30 @@ func TestWriteReplacesLeafSymlink(t *testing.T) {
 			require.NoError(t, os.Symlink(linkTarget, link))
 
 			const content = "new content"
+			var err error
 			if test.writeAt {
-				w, err := f.OpenWriterAt(ctx, name, int64(len(content)))
-				require.NoError(t, err)
-				_, err = w.WriteAt([]byte(content), 0)
-				require.NoError(t, err)
-				require.NoError(t, w.Close())
+				var w fs.WriterAtCloser
+				w, err = f.OpenWriterAt(ctx, name, int64(len(content)))
+				if err == nil {
+					_, err = w.WriteAt([]byte(content), 0)
+				}
+				if err == nil {
+					err = w.Close()
+				}
 			} else {
-				require.NoError(t, putFile(ctx, f, name, content))
+				err = putFile(ctx, f, name, content)
 			}
+			if test.blocked {
+				require.ErrorIs(t, err, errWriteSymlink)
+				got, err := os.ReadFile(target)
+				require.NoError(t, err)
+				assert.Equal(t, "keep me", string(got), "symlink target was overwritten")
+				fi, err := os.Lstat(link)
+				require.NoError(t, err)
+				assert.True(t, fi.Mode()&os.ModeSymlink != 0, "symlink should be kept when the write is blocked")
+				return
+			}
+			require.NoError(t, err)
 
 			got, err := os.ReadFile(target)
 			require.NoError(t, err)
